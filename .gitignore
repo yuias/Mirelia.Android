@@ -1,0 +1,19 @@
+# Claude Code
+.claude/
+
+.DS_Store
+
+# Gradle / Android
+.gradle/
+.kotlin/
+build/
+local.properties
+
+# Rust build output and native libraries copied into the app by the Gradle build
+/target/
+/android/app/src/main/jniLibs/
+
+# Release signing configuration
+/android/keystore.properties
+*.jks
+*.keystore
