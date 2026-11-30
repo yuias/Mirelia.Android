@@ -7,6 +7,8 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.SimpleBasePlayer
+import androidx.media3.common.Timeline
+import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import app.rly3h.mirelia.engine.AudioEngine
 import app.rly3h.mirelia.engine.EngineItem
@@ -148,6 +150,8 @@ class EnginePlayer(
             Player.COMMAND_RELEASE,
             Player.COMMAND_SET_MEDIA_ITEM,
             Player.COMMAND_CHANGE_MEDIA_ITEMS,
+            Player.COMMAND_SET_SHUFFLE_MODE,
+            Player.COMMAND_SET_REPEAT_MODE,
             Player.COMMAND_GET_CURRENT_MEDIA_ITEM,
             Player.COMMAND_GET_TIMELINE,
             Player.COMMAND_GET_METADATA,
@@ -167,6 +171,7 @@ class EnginePlayer(
             }
         }.build()
         val currentItem = queue.current?.let { mediaItems.getValue(it.uid) }
+        val playlistTimeline = State.Builder().setPlaylist(playlist).build().timeline
         val duration = currentItem?.let(::durationOf)
         val base = positionMs
         val at = positionAtMs
@@ -180,7 +185,21 @@ class EnginePlayer(
             .setPlayWhenReady(playWhenReady, playWhenReadyReason)
             .setPlaybackState(playbackState)
             .setPlayerError(error)
-            .setPlaylist(playlist)
+            // SimpleBasePlayer's own playlist timeline ignores the shuffle order ("TODO: Support
+            // shuffle order"), so its next/previous/first/last would follow the list order.
+            .setPlaylist(
+                ShuffledTimeline(playlistTimeline, queue.shuffleOrder()),
+                Tracks.EMPTY,
+                currentItem?.mediaMetadata,
+            )
+            .setRepeatMode(
+                when (queue.repeat) {
+                    RepeatMode.OFF -> Player.REPEAT_MODE_OFF
+                    RepeatMode.ALL -> Player.REPEAT_MODE_ALL
+                    RepeatMode.ONE -> Player.REPEAT_MODE_ONE
+                },
+            )
+            .setShuffleModeEnabled(queue.shuffle)
             .setCurrentMediaItemIndex(queue.currentIndex.coerceAtLeast(0))
             .setContentPositionMs(position)
             .build()
@@ -214,6 +233,7 @@ class EnginePlayer(
     override fun handlePrepare(): ListenableFuture<*> {
         if (prepared) return Futures.immediateVoidFuture()
         prepared = true
+        ended = false
         error = null
         failures = 0
         if (queue.current != null) load(currentPositionMs())
@@ -270,19 +290,29 @@ class EnginePlayer(
         val to = toIndex.coerceAtMost(size)
         if (fromIndex !in 0 until to) return Futures.immediateVoidFuture()
         val before = queue.current?.uid
-        queue.remove(fromIndex, to)
+        val wasEnded = ended
+        val ranOffEnd = queue.remove(fromIndex, to)
         val uids = queue.entries.map { it.uid }.toSet()
         mediaItems = mediaItems.filterKeys { it in uids }
         if (queue.current?.uid != before) {
             // The current entry was removed; whatever the queue picked now starts from 0.
-            ended = false
             failures = 0
             snapshot = null
             setPosition(0, false, clock())
+            // ExoPlayer ends playback when the current entry is removed with nothing after it
+            // under repeat OFF, but only from READY/BUFFERING: from IDLE it stays IDLE, and an
+            // ended player stays ended instead of starting the entry that took over.
+            val keepEnded = prepared && (ranOffEnd || wasEnded) && queue.current != null
+            ended = keepEnded
             when {
                 !prepared -> dropCurrentToken()
                 queue.current == null -> {
                     engine.stop()
+                    dropCurrentToken()
+                }
+                keepEnded -> {
+                    // An ended player is already draining its tail; stopping would cut it.
+                    if (!wasEnded) engine.stop()
                     dropCurrentToken()
                 }
                 else -> load(0)
@@ -297,6 +327,20 @@ class EnginePlayer(
         if (fromIndex !in 0 until to) return Futures.immediateVoidFuture()
         // The current entry moves with the queue, so the engine is untouched.
         queue.move(fromIndex, to, newIndex.coerceIn(0, size - (to - fromIndex)))
+        return Futures.immediateVoidFuture()
+    }
+
+    override fun handleSetShuffleModeEnabled(shuffleModeEnabled: Boolean): ListenableFuture<*> {
+        queue.shuffle = shuffleModeEnabled
+        return Futures.immediateVoidFuture()
+    }
+
+    override fun handleSetRepeatMode(repeatMode: Int): ListenableFuture<*> {
+        queue.repeat = when (repeatMode) {
+            Player.REPEAT_MODE_ALL -> RepeatMode.ALL
+            Player.REPEAT_MODE_ONE -> RepeatMode.ONE
+            else -> RepeatMode.OFF
+        }
         return Futures.immediateVoidFuture()
     }
 
@@ -371,5 +415,61 @@ class EnginePlayer(
 
         /** `AudioEngine`'s code for a lost or changed output device. */
         const val ERR_DEVICE_LOST = -3
+    }
+}
+
+/**
+ * [base] with [order] (a permutation of the window indices) as the shuffled play order.
+ * Media3 asks for the shuffled order only with `shuffleModeEnabled` true, and navigates with
+ * repeat ONE turned into OFF, so ONE keeps the plain [Timeline] meaning here.
+ */
+@OptIn(UnstableApi::class)
+private class ShuffledTimeline(private val base: Timeline, private val order: IntArray) : Timeline() {
+    private val positionOf = IntArray(order.size).also { positions ->
+        order.forEachIndexed { position, window -> positions[window] = position }
+    }
+
+    override fun getWindowCount() = base.windowCount
+
+    override fun getWindow(windowIndex: Int, window: Window, defaultPositionProjectionUs: Long): Window =
+        base.getWindow(windowIndex, window, defaultPositionProjectionUs)
+
+    override fun getPeriodCount() = base.periodCount
+
+    override fun getPeriod(periodIndex: Int, period: Period, setIds: Boolean): Period =
+        base.getPeriod(periodIndex, period, setIds)
+
+    override fun getIndexOfPeriod(uid: Any) = base.getIndexOfPeriod(uid)
+
+    override fun getUidOfPeriod(periodIndex: Int): Any = base.getUidOfPeriod(periodIndex)
+
+    override fun getFirstWindowIndex(shuffleModeEnabled: Boolean) =
+        if (shuffleModeEnabled && order.isNotEmpty()) order.first() else super.getFirstWindowIndex(false)
+
+    override fun getLastWindowIndex(shuffleModeEnabled: Boolean) =
+        if (shuffleModeEnabled && order.isNotEmpty()) order.last() else super.getLastWindowIndex(false)
+
+    override fun getNextWindowIndex(windowIndex: Int, repeatMode: Int, shuffleModeEnabled: Boolean): Int {
+        if (!shuffleModeEnabled || repeatMode == Player.REPEAT_MODE_ONE) {
+            return super.getNextWindowIndex(windowIndex, repeatMode, shuffleModeEnabled)
+        }
+        val position = positionOf[windowIndex]
+        return when {
+            position < order.lastIndex -> order[position + 1]
+            repeatMode == Player.REPEAT_MODE_ALL -> order.first()
+            else -> C.INDEX_UNSET
+        }
+    }
+
+    override fun getPreviousWindowIndex(windowIndex: Int, repeatMode: Int, shuffleModeEnabled: Boolean): Int {
+        if (!shuffleModeEnabled || repeatMode == Player.REPEAT_MODE_ONE) {
+            return super.getPreviousWindowIndex(windowIndex, repeatMode, shuffleModeEnabled)
+        }
+        val position = positionOf[windowIndex]
+        return when {
+            position > 0 -> order[position - 1]
+            repeatMode == Player.REPEAT_MODE_ALL -> order.last()
+            else -> C.INDEX_UNSET
+        }
     }
 }

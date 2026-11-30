@@ -92,24 +92,32 @@ class PlaybackQueue(private val random: Random) {
     /**
      * Removes the entries in `[fromIndex, toIndex)`. When the current entry is among them, the
      * next surviving entry in play order becomes current. With none after it, repeat ALL and
-     * ONE wrap to the first surviving entry and OFF falls back to the last one.
+     * ONE wrap to the first surviving entry. Under ONE with entries after it, ExoPlayer ends
+     * playback instead (its subsequent-period search returns the removed window itself); that
+     * looks accidental, so the next entry takes over here as it does under ALL.
+     *
+     * With repeat OFF and none after it, the first surviving entry in play order becomes current
+     * and the call returns true: playback has run off the end, as in ExoPlayer, which then moves
+     * to STATE_ENDED on the first window of the play order. Returns false in every other case.
      */
-    fun remove(fromIndex: Int, toIndex: Int) {
+    fun remove(fromIndex: Int, toIndex: Int): Boolean {
         require(fromIndex in 0..toIndex && toIndex <= items.size) {
             "range [$fromIndex, $toIndex) out of range for ${items.size} entries"
         }
-        if (fromIndex == toIndex) return
+        if (fromIndex == toIndex) return false
         val removed = fromIndex until toIndex
         val removedCount = toIndex - fromIndex
         val order = playOrder()
         val survivors = order.filter { it !in removed }
+        var ranOffEnd = false
         val newCurrent = when {
             survivors.isEmpty() -> null
             currentIndex !in removed -> currentIndex
             else -> {
                 val position = order.indexOf(currentIndex)
-                order.drop(position + 1).firstOrNull { it !in removed }
-                    ?: if (repeat == RepeatMode.OFF) survivors.last() else survivors.first()
+                order.drop(position + 1).firstOrNull { it !in removed } ?: survivors.first().also {
+                    ranOffEnd = repeat == RepeatMode.OFF
+                }
             }
         }
         items.subList(fromIndex, toIndex).clear()
@@ -120,6 +128,7 @@ class PlaybackQueue(private val random: Random) {
             permutation.clear()
             permutation.addAll(kept)
         }
+        return ranOffEnd
     }
 
     /**
@@ -157,20 +166,28 @@ class PlaybackQueue(private val random: Random) {
 
     /** Entry index that plays when the current one ends; repeat ONE gives the current index. */
     fun autoAdvanceIndex(): Int? =
-        if (repeat == RepeatMode.ONE && currentIndex >= 0) currentIndex else followingIndex()
+        if (repeat == RepeatMode.ONE && currentIndex >= 0) {
+            currentIndex
+        } else {
+            followingIndex(wrap = repeat == RepeatMode.ALL)
+        }
 
-    /** Entry index for a user "next"; repeat ONE behaves like ALL. */
-    fun nextIndex(): Int? = followingIndex()
+    /**
+     * Entry index for a user "next". Only repeat ALL wraps: Media3 navigates with repeat ONE
+     * treated as OFF (`BasePlayer.getRepeatModeForNavigation`), so a wrap here would be offered
+     * as a command that the player then ignores.
+     */
+    fun nextIndex(): Int? = followingIndex(wrap = repeat == RepeatMode.ALL)
 
-    /** Entry index for a user "previous"; repeat ALL and ONE wrap to the end of the play order. */
+    /** Entry index for a user "previous"; like [nextIndex], only repeat ALL wraps. */
     fun previousIndex(): Int? {
         if (items.isEmpty()) return null
         val order = playOrder()
         val position = order.indexOf(currentIndex)
         return when {
             position > 0 -> order[position - 1]
-            repeat == RepeatMode.OFF -> null
-            else -> order.last()
+            repeat == RepeatMode.ALL -> order.last()
+            else -> null
         }
     }
 
@@ -179,14 +196,14 @@ class PlaybackQueue(private val random: Random) {
 
     private fun playOrder(): List<Int> = if (shuffle) permutation else items.indices.toList()
 
-    private fun followingIndex(): Int? {
+    private fun followingIndex(wrap: Boolean): Int? {
         if (items.isEmpty()) return null
         val order = playOrder()
         val position = order.indexOf(currentIndex)
         return when {
             position < order.lastIndex -> order[position + 1]
-            repeat == RepeatMode.OFF -> null
-            else -> order.first()
+            wrap -> order.first()
+            else -> null
         }
     }
 

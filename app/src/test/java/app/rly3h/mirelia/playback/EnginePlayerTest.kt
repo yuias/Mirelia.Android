@@ -247,15 +247,6 @@ class EnginePlayerTest {
     }
 
     @Test
-    fun availableCommandsExcludeShuffleAndRepeat() {
-        startPlaying()
-        assertFalse(player.isCommandAvailable(Player.COMMAND_SET_SHUFFLE_MODE))
-        assertFalse(player.isCommandAvailable(Player.COMMAND_SET_REPEAT_MODE))
-        assertTrue(player.isCommandAvailable(Player.COMMAND_PLAY_PAUSE))
-        assertTrue(player.isCommandAvailable(Player.COMMAND_SEEK_TO_NEXT))
-    }
-
-    @Test
     fun seekToInvalidIndexIsIgnored() {
         startPlaying(count = 2)
         val loads = api.calls("load").size

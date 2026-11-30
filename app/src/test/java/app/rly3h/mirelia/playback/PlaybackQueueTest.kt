@@ -2,6 +2,7 @@ package app.rly3h.mirelia.playback
 
 import kotlin.random.Random
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
@@ -47,7 +48,7 @@ class PlaybackQueueTest {
     }
 
     @Test
-    fun repeatOneAutoAdvanceRepeatsButNextMoves() {
+    fun repeatOneAutoAdvanceRepeatsButUserNavigationDoesNotWrap() {
         val q = queue()
         q.set(paths(3), 1)
         q.repeat = RepeatMode.ONE
@@ -55,9 +56,13 @@ class PlaybackQueueTest {
         assertEquals(2, q.nextIndex())
         assertEquals(0, q.previousIndex())
 
+        // Media3 navigates with repeat ONE treated as OFF, so the ends do not wrap.
         q.advanceTo(2)
         assertEquals(2, q.autoAdvanceIndex())
-        assertEquals(0, q.nextIndex())
+        assertNull(q.nextIndex())
+        q.jumpTo(0)
+        assertEquals(0, q.autoAdvanceIndex())
+        assertNull(q.previousIndex())
     }
 
     @Test
@@ -157,16 +162,37 @@ class PlaybackQueueTest {
         assertEquals(1, plain.currentIndex)
         plain.assertConsistent()
 
-        // Nothing after the removed tail: OFF takes the last survivor, ALL wraps to the first.
+        // Nothing after the removed tail: ALL and ONE wrap to the first survivor. OFF lands on it
+        // too, but reports that playback ran off the end, which is what ExoPlayer does.
         val tailOff = queue()
         tailOff.set(paths(4), 3)
-        tailOff.remove(2, 4)
-        assertEquals(1, tailOff.currentIndex)
-        val tailAll = queue()
-        tailAll.set(paths(4), 3)
-        tailAll.repeat = RepeatMode.ALL
-        tailAll.remove(2, 4)
-        assertEquals(0, tailAll.currentIndex)
+        assertTrue(tailOff.remove(2, 4))
+        assertEquals(0, tailOff.currentIndex)
+        tailOff.assertConsistent()
+        for (mode in listOf(RepeatMode.ALL, RepeatMode.ONE)) {
+            val tailWrap = queue()
+            tailWrap.set(paths(4), 3)
+            tailWrap.repeat = mode
+            assertFalse(tailWrap.remove(2, 4))
+            assertEquals(0, tailWrap.currentIndex)
+        }
+
+        // Shuffled, the first survivor in play order is the one that takes over.
+        val tailShuffled = queue()
+        tailShuffled.set(paths(6), 2)
+        tailShuffled.shuffle = true
+        val lastEntry = tailShuffled.shuffleOrder().last()
+        tailShuffled.jumpTo(lastEntry)
+        val shuffledSurvivors = tailShuffled.playUids().dropLast(1)
+        assertTrue(tailShuffled.remove(lastEntry, lastEntry + 1))
+        assertEquals(shuffledSurvivors.first(), tailShuffled.current!!.uid)
+        assertEquals(shuffledSurvivors, tailShuffled.playUids())
+        tailShuffled.assertConsistent()
+
+        // Removing something other than the current entry never reports the end.
+        val other = queue()
+        other.set(paths(3), 0)
+        assertFalse(other.remove(1, 3))
 
         // Removing everything empties the queue.
         plain.remove(0, plain.entries.size)
