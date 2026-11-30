@@ -104,6 +104,7 @@ dependencies {
     implementation(libs.activity.compose)
     implementation(libs.lifecycle.runtime.compose)
     implementation(libs.lifecycle.viewmodel.compose)
+    implementation(libs.media3.common)
     debugImplementation(libs.compose.ui.tooling)
 
     testImplementation(libs.junit)

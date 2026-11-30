@@ -1,0 +1,372 @@
+package app.rly3h.mirelia.playback
+
+import android.os.Looper
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.SimpleBasePlayer
+import app.rly3h.mirelia.engine.AudioEngine
+import app.rly3h.mirelia.engine.EngineItem
+import app.rly3h.mirelia.engine.PlaybackSnapshot
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
+import kotlin.random.Random
+
+/**
+ * A Media3 [Player] over [AudioEngine] and a [PlaybackQueue]. `MediaItem.mediaId` is the
+ * absolute file path.
+ *
+ * Every handler updates local state, calls the engine and returns at once; what the engine
+ * reports comes back through its listener (on [looper]) followed by [invalidateState]. The
+ * engine is created through [engineFactory] because it needs this player's listener.
+ *
+ * [clock] must run on the same time base as the clock of the [AudioEngine] that
+ * [engineFactory] builds (`SystemClock.elapsedRealtime` in production), because the engine's
+ * snapshots carry `atElapsedRealtimeMs` and the position is extrapolated from it.
+ *
+ * Auto-advance is not gapless yet: the engine's Next slot is never used, and the next entry
+ * is loaded as Current when the engine reports that the current one ended.
+ */
+class EnginePlayer(
+    engineFactory: (AudioEngine.Listener) -> AudioEngine,
+    private val clock: () -> Long,
+    random: Random = Random.Default,
+    looper: Looper = Looper.getMainLooper(),
+) : SimpleBasePlayer(looper) {
+    private val queue = PlaybackQueue(random)
+
+    /** The `MediaItem` of every queue entry, by uid. */
+    private var mediaItems = emptyMap<Long, MediaItem>()
+
+    private var prepared = false
+    private var playWhenReady = false
+    private var playWhenReadyReason = Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST
+
+    /** The current entry finished with no entry to advance to. */
+    private var ended = false
+    private var error: PlaybackException? = null
+    private var released = false
+
+    /** Consecutive failed loads and playback errors. */
+    private var failures = 0
+
+    // Engine tokens: a fresh one per load, so a reload of the same entry is told apart from
+    // the earlier load, and late callbacks of the earlier one are dropped.
+    private var lastToken = 0L
+    private var currentToken = 0L
+    private val tokenToUid = HashMap<Long, Long>()
+
+    /** Latest engine snapshot of the current token; null until one arrives after a load. */
+    private var snapshot: PlaybackSnapshot? = null
+    private var loadStartMs = 0L
+
+    // The extrapolation base: the position at clock reading positionAtMs.
+    private var positionMs = 0L
+    private var positionAtMs = 0L
+    private var positionRuns = false
+
+    private val engineListener = object : AudioEngine.Listener {
+        override fun onSnapshot(s: PlaybackSnapshot) {
+            if (!isCurrent(s.token)) return
+            snapshot = s
+            setPosition(s.positionMs, s.isPlaying && !s.isBuffering, s.atElapsedRealtimeMs)
+            // Real progress, not just a successful load: a track that starts and then fails
+            // must still count, or a queue of broken files would never stop.
+            if (s.isPlaying && s.positionMs > loadStartMs) failures = 0
+            invalidate()
+        }
+
+        // Next is never preloaded, so there is nothing to advance into or to reject.
+        override fun onAdvanced(token: Long) {}
+
+        override fun onNextRejected(token: Long) {}
+
+        override fun onCurrentEnded(token: Long) {
+            if (!isCurrent(token) || ended) return
+            failures = 0
+            advanceOrEnd()
+            invalidate()
+        }
+
+        override fun onError(token: Long, code: Int) {
+            if (!isCurrent(token) || ended) return
+            if (code == ERR_DEVICE_LOST) {
+                // The engine already paused itself and keeps the item and position for a
+                // resume. The track is not at fault, so nothing is counted or skipped. The
+                // output route disappearing is what "becoming noisy" reports.
+                setPosition(currentPositionMs(), false, clock())
+                playWhenReady = false
+                playWhenReadyReason = Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY
+                invalidate()
+                return
+            }
+            if (++failures >= MAX_FAILURES) {
+                setPosition(currentPositionMs(), false, clock())
+                engine.stop()
+                prepared = false
+                dropCurrentToken()
+                error = PlaybackException(
+                    "Playback failed $failures times in a row (engine code $code)",
+                    null,
+                    PlaybackException.ERROR_CODE_DECODING_FAILED,
+                )
+            } else {
+                advanceOrEnd()
+            }
+            invalidate()
+        }
+    }
+
+    private val engine: AudioEngine = engineFactory(engineListener)
+
+    override fun getState(): State {
+        val entries = queue.entries
+        val playlist = entries.map { entry ->
+            val item = mediaItems.getValue(entry.uid)
+            MediaItemData.Builder(entry.uid)
+                .setMediaItem(item)
+                .setMediaMetadata(item.mediaMetadata)
+                .setIsSeekable(true)
+                .apply { durationOf(item)?.let { setDurationUs(it * 1000) } }
+                .build()
+        }
+        val playbackState = when {
+            error != null || !prepared || entries.isEmpty() -> Player.STATE_IDLE
+            ended -> Player.STATE_ENDED
+            snapshot?.isBuffering == true -> Player.STATE_BUFFERING
+            else -> Player.STATE_READY
+        }
+        val hasItems = entries.isNotEmpty()
+        val commands = Player.Commands.Builder().addAll(
+            Player.COMMAND_PLAY_PAUSE,
+            Player.COMMAND_PREPARE,
+            Player.COMMAND_STOP,
+            Player.COMMAND_RELEASE,
+            Player.COMMAND_SET_MEDIA_ITEM,
+            Player.COMMAND_CHANGE_MEDIA_ITEMS,
+            Player.COMMAND_GET_CURRENT_MEDIA_ITEM,
+            Player.COMMAND_GET_TIMELINE,
+            Player.COMMAND_GET_METADATA,
+        ).apply {
+            if (hasItems) {
+                addAll(
+                    Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM,
+                    Player.COMMAND_SEEK_TO_DEFAULT_POSITION,
+                    Player.COMMAND_SEEK_TO_MEDIA_ITEM,
+                    // Previous always works: past the restart threshold it restarts the item.
+                    Player.COMMAND_SEEK_TO_PREVIOUS,
+                )
+            }
+            if (queue.previousIndex() != null) add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+            if (queue.nextIndex() != null) {
+                addAll(Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+            }
+        }.build()
+        val currentItem = queue.current?.let { mediaItems.getValue(it.uid) }
+        val duration = currentItem?.let(::durationOf)
+        val base = positionMs
+        val at = positionAtMs
+        val runs = positionRuns
+        val position = PositionSupplier {
+            val now = if (runs) base + (clock() - at).coerceAtLeast(0) else base
+            if (duration != null && duration > 0) now.coerceAtMost(duration) else now
+        }
+        return State.Builder()
+            .setAvailableCommands(commands)
+            .setPlayWhenReady(playWhenReady, playWhenReadyReason)
+            .setPlaybackState(playbackState)
+            .setPlayerError(error)
+            .setPlaylist(playlist)
+            .setCurrentMediaItemIndex(queue.currentIndex.coerceAtLeast(0))
+            .setContentPositionMs(position)
+            .build()
+    }
+
+    override fun handleSetMediaItems(
+        mediaItems: List<MediaItem>,
+        startIndex: Int,
+        startPositionMs: Long,
+    ): ListenableFuture<*> {
+        val wasPrepared = prepared
+        queue.set(mediaItems.map { it.mediaId }, startIndex.coerceIn(0, (mediaItems.size - 1).coerceAtLeast(0)))
+        this.mediaItems = queue.entries.zip(mediaItems) { entry, item -> entry.uid to item }.toMap()
+        val start = if (startPositionMs == C.TIME_UNSET) 0 else startPositionMs
+        ended = false
+        error = null
+        failures = 0
+        snapshot = null
+        setPosition(start, false, clock())
+        when {
+            queue.current == null -> {
+                if (wasPrepared) engine.stop()
+                dropCurrentToken()
+            }
+            wasPrepared -> load(start)
+            else -> dropCurrentToken()
+        }
+        return Futures.immediateVoidFuture()
+    }
+
+    override fun handlePrepare(): ListenableFuture<*> {
+        if (prepared) return Futures.immediateVoidFuture()
+        prepared = true
+        error = null
+        failures = 0
+        if (queue.current != null) load(currentPositionMs())
+        return Futures.immediateVoidFuture()
+    }
+
+    override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
+        this.playWhenReady = playWhenReady
+        playWhenReadyReason = Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST
+        // At the end there is nothing to resume; replaying is an explicit seek.
+        if (prepared && !ended && queue.current != null) {
+            if (playWhenReady) engine.play() else engine.pause()
+        }
+        return Futures.immediateVoidFuture()
+    }
+
+    override fun handleSeek(mediaItemIndex: Int, positionMs: Long, seekCommand: Int): ListenableFuture<*> {
+        // SimpleBasePlayer forwards out-of-range and C.INDEX_UNSET indices unchecked.
+        if (mediaItemIndex !in queue.entries.indices) return Futures.immediateVoidFuture()
+        val target = if (positionMs == C.TIME_UNSET) 0 else positionMs
+        if (mediaItemIndex == queue.currentIndex && !ended) {
+            setPosition(target, positionRuns, clock())
+            if (prepared) engine.seekTo(target)
+        } else {
+            // Another entry, or the same one after it ended: a new load with a new token.
+            queue.jumpTo(mediaItemIndex)
+            ended = false
+            failures = 0
+            snapshot = null
+            setPosition(target, false, clock())
+            if (prepared) load(target) else dropCurrentToken()
+        }
+        return Futures.immediateVoidFuture()
+    }
+
+    override fun handleAddMediaItems(index: Int, mediaItems: List<MediaItem>): ListenableFuture<*> {
+        val hadCurrent = queue.current != null
+        val at = index.coerceIn(0, queue.entries.size)
+        queue.add(at, mediaItems.map { it.mediaId })
+        val added = queue.entries.subList(at, at + mediaItems.size).zip(mediaItems) { entry, item -> entry.uid to item }
+        this.mediaItems += added
+        // The first entries of an empty queue make the first of them current.
+        if (!hadCurrent && queue.current != null) {
+            ended = false
+            failures = 0
+            setPosition(0, false, clock())
+            if (prepared) load(0)
+        }
+        return Futures.immediateVoidFuture()
+    }
+
+    override fun handleRemoveMediaItems(fromIndex: Int, toIndex: Int): ListenableFuture<*> {
+        val size = queue.entries.size
+        val to = toIndex.coerceAtMost(size)
+        if (fromIndex !in 0 until to) return Futures.immediateVoidFuture()
+        val before = queue.current?.uid
+        queue.remove(fromIndex, to)
+        val uids = queue.entries.map { it.uid }.toSet()
+        mediaItems = mediaItems.filterKeys { it in uids }
+        if (queue.current?.uid != before) {
+            // The current entry was removed; whatever the queue picked now starts from 0.
+            ended = false
+            failures = 0
+            snapshot = null
+            setPosition(0, false, clock())
+            when {
+                !prepared -> dropCurrentToken()
+                queue.current == null -> {
+                    engine.stop()
+                    dropCurrentToken()
+                }
+                else -> load(0)
+            }
+        }
+        return Futures.immediateVoidFuture()
+    }
+
+    override fun handleMoveMediaItems(fromIndex: Int, toIndex: Int, newIndex: Int): ListenableFuture<*> {
+        val size = queue.entries.size
+        val to = toIndex.coerceAtMost(size)
+        if (fromIndex !in 0 until to) return Futures.immediateVoidFuture()
+        // The current entry moves with the queue, so the engine is untouched.
+        queue.move(fromIndex, to, newIndex.coerceIn(0, size - (to - fromIndex)))
+        return Futures.immediateVoidFuture()
+    }
+
+    override fun handleStop(): ListenableFuture<*> {
+        setPosition(currentPositionMs(), false, clock())
+        engine.stop()
+        prepared = false
+        ended = false
+        error = null
+        failures = 0
+        snapshot = null
+        dropCurrentToken()
+        return Futures.immediateVoidFuture()
+    }
+
+    override fun handleRelease(): ListenableFuture<*> {
+        released = true
+        engine.release()
+        return Futures.immediateVoidFuture()
+    }
+
+    /** Loads the current entry as the engine's Current under a fresh token. */
+    private fun load(startMs: Long) {
+        val entry = queue.current ?: return
+        dropCurrentToken()
+        currentToken = ++lastToken
+        tokenToUid[currentToken] = entry.uid
+        loadStartMs = startMs
+        snapshot = null
+        setPosition(startMs, false, clock())
+        val duration = durationOf(mediaItems.getValue(entry.uid)) ?: 0
+        engine.setCurrent(EngineItem(currentToken, entry.path, duration), startMs, playWhenReady)
+    }
+
+    private fun dropCurrentToken() {
+        tokenToUid.remove(currentToken)
+        currentToken = 0
+    }
+
+    private fun isCurrent(token: Long) =
+        !released && token != 0L && token == currentToken && tokenToUid[token] == queue.current?.uid
+
+    /** After the current entry ended or failed: the next entry, or the end of the queue. */
+    private fun advanceOrEnd() {
+        val next = queue.autoAdvanceIndex()
+        if (next == null) {
+            setPosition(currentPositionMs(), false, clock())
+            ended = true
+            return
+        }
+        queue.advanceTo(next)
+        load(0)
+    }
+
+    private fun setPosition(ms: Long, runs: Boolean, atMs: Long) {
+        positionMs = ms
+        positionAtMs = atMs
+        positionRuns = runs
+    }
+
+    private fun currentPositionMs(): Long =
+        if (positionRuns) positionMs + (clock() - positionAtMs).coerceAtLeast(0) else positionMs
+
+    private fun durationOf(item: MediaItem): Long? = item.mediaMetadata.durationMs?.takeIf { it > 0 }
+
+    private fun invalidate() {
+        if (!released) invalidateState()
+    }
+
+    private companion object {
+        const val MAX_FAILURES = 3
+
+        /** `AudioEngine`'s code for a lost or changed output device. */
+        const val ERR_DEVICE_LOST = -3
+    }
+}
