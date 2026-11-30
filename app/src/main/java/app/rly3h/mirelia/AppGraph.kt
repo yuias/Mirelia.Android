@@ -12,6 +12,7 @@ import app.rly3h.mirelia.library.MediaStoreDiscovery
 import app.rly3h.mirelia.library.NativeTags
 import app.rly3h.mirelia.library.TagReader
 import app.rly3h.mirelia.library.db.MireliaDatabase
+import app.rly3h.mirelia.playback.QueuePersistence
 import app.rly3h.mirelia.playlist.LegacyDecoder
 import app.rly3h.mirelia.playlist.M3uSources
 import app.rly3h.mirelia.playlist.PlaylistRepository
@@ -38,6 +39,8 @@ class AppGraph(private val context: Context) {
     val trackDao by lazy { database.trackDao() }
 
     val libraryRepository by lazy { LibraryRepository(trackDao) }
+
+    val queuePersistence by lazy { QueuePersistence(database.savedQueueDao(), settingsStore) }
 
     val playlistRepository by lazy { PlaylistRepository(database.playlistDao()) }
 

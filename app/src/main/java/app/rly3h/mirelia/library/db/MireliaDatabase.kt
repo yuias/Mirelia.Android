@@ -20,4 +20,6 @@ abstract class MireliaDatabase : RoomDatabase() {
     abstract fun playlistDao(): PlaylistDao
 
     abstract fun m3uSourceDao(): M3uSourceDao
+
+    abstract fun savedQueueDao(): SavedQueueDao
 }
