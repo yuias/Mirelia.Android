@@ -8,6 +8,7 @@ import androidx.core.content.ContextCompat
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.util.Util
 import androidx.media3.session.MediaController
@@ -19,9 +20,25 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
+ * One entry of the play queue. [index] is its position in the player's playlist, which the
+ * queue edits take; it differs from the position in [PlayerUiState.queue] under shuffle. [id]
+ * is unique among the entries, also when the same file is queued twice, and is kept when the
+ * playlist is reordered. When one of two copies of a file is removed, the later copy takes the
+ * earlier copy's id.
+ */
+data class QueueItem(
+    val index: Int,
+    val id: String,
+    val title: String,
+    val artist: String,
+    /** The file the artwork is read from; null shows the placeholder. */
+    val artworkPath: String?,
+)
+
+/**
  * What the UI shows of the player. It is rebuilt only from player callbacks. [positionMs] was
  * read at [positionAtElapsedMs] (`SystemClock.elapsedRealtime`); while [isPlaying], use
- * [positionAt] to get the position at a later time.
+ * `ui.player.PositionExtrapolator` to get the position at a later time.
  */
 data class PlayerUiState(
     val hasMedia: Boolean = false,
@@ -36,11 +53,20 @@ data class PlayerUiState(
     val durationMs: Long = C.TIME_UNSET,
     val positionMs: Long = 0,
     val positionAtElapsedMs: Long = 0,
-) {
-    fun positionAt(nowElapsedMs: Long): Long {
-        val position = if (isPlaying) positionMs + (nowElapsedMs - positionAtElapsedMs).coerceAtLeast(0) else positionMs
-        return if (durationMs > 0) position.coerceAtMost(durationMs) else position
-    }
+    val shuffle: Boolean = false,
+    /** A `Player.REPEAT_MODE_*` constant. */
+    val repeatMode: Int = Player.REPEAT_MODE_OFF,
+    /** The playlist index of the current item. */
+    val currentIndex: Int = C.INDEX_UNSET,
+    /** The whole queue in play order: the shuffle order while shuffle is on. */
+    val queue: List<QueueItem> = emptyList(),
+)
+
+/** The repeat mode after [mode] when the repeat button is pressed: off, all, one, off. */
+fun nextRepeatMode(mode: Int): Int = when (mode) {
+    Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
+    Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
+    else -> Player.REPEAT_MODE_OFF
 }
 
 /**
@@ -56,7 +82,10 @@ class PlayerConnection(private val context: Context) {
     private var controller: MediaController? = null
 
     private val playerListener = object : Player.Listener {
-        override fun onEvents(player: Player, events: Player.Events) = publish(player)
+        override fun onEvents(player: Player, events: Player.Events) = publish(
+            player,
+            rebuildQueue = events.containsAny(Player.EVENT_TIMELINE_CHANGED, Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED),
+        )
     }
 
     private val controllerListener = object : MediaController.Listener {
@@ -118,14 +147,40 @@ class PlayerConnection(private val context: Context) {
         controller?.seekToNext()
     }
 
+    fun previous() {
+        controller?.seekToPrevious()
+    }
+
+    fun setShuffle(enabled: Boolean) {
+        controller?.shuffleModeEnabled = enabled
+    }
+
+    fun cycleRepeat() {
+        val player = controller ?: return
+        player.repeatMode = nextRepeatMode(player.repeatMode)
+    }
+
     fun seekTo(positionMs: Long) {
         val player = controller ?: return
         player.seekTo(positionMs)
         // The seek is reflected locally at once; publish so the slider does not jump back.
-        publish(player)
+        publish(player, rebuildQueue = false)
     }
 
-    private fun publish(player: Player) {
+    fun jumpTo(index: Int) {
+        controller?.seekToDefaultPosition(index)
+    }
+
+    fun moveQueueItem(from: Int, to: Int) {
+        controller?.moveMediaItem(from, to)
+    }
+
+    fun removeQueueItem(index: Int) {
+        controller?.removeMediaItem(index)
+    }
+
+    /** [rebuildQueue] is false when the playlist and the shuffle mode cannot have changed. */
+    private fun publish(player: Player, rebuildQueue: Boolean = true) {
         val item = player.currentMediaItem
         val duration = player.duration.takeIf { it != C.TIME_UNSET && it > 0 }
             ?: item?.mediaMetadata?.durationMs
@@ -142,6 +197,40 @@ class PlayerConnection(private val context: Context) {
             durationMs = duration,
             positionMs = player.currentPosition,
             positionAtElapsedMs = SystemClock.elapsedRealtime(),
+            shuffle = player.shuffleModeEnabled,
+            repeatMode = player.repeatMode,
+            currentIndex = player.currentMediaItemIndex.takeIf { item != null } ?: C.INDEX_UNSET,
+            // The queue can hold a whole library, so it is read again only when it can have changed.
+            queue = if (rebuildQueue) queueItemsOf(player.currentTimeline, player.shuffleModeEnabled) else _state.value.queue,
+        )
+    }
+}
+
+/**
+ * The entries of [timeline] in play order: the order Media3 walks with [shuffle] on, else the
+ * playlist order. A [Timeline] that crossed a `MediaController` still carries the order.
+ */
+internal fun queueItemsOf(timeline: Timeline, shuffle: Boolean): List<QueueItem> {
+    val order = ArrayList<Int>(timeline.windowCount)
+    var index = timeline.getFirstWindowIndex(shuffle)
+    while (index != C.INDEX_UNSET && order.size < timeline.windowCount) {
+        order += index
+        index = timeline.getNextWindowIndex(index, Player.REPEAT_MODE_OFF, shuffle)
+    }
+    val window = Timeline.Window()
+    val items = Array(timeline.windowCount) { timeline.getWindow(it, window).mediaItem }
+    // The same file can be queued twice, so the id adds a count of the earlier copies in the
+    // playlist; it does not depend on the play order.
+    val copies = HashMap<String, Int>()
+    val ids = Array(items.size) { i -> items[i].mediaId.let { it + "#" + copies.merge(it, 1, Int::plus)!! } }
+    return order.map { i ->
+        val item = items[i]
+        QueueItem(
+            index = i,
+            id = ids[i],
+            title = item.mediaMetadata.title?.toString().orEmpty().ifEmpty { item.mediaId.substringAfterLast('/') },
+            artist = item.mediaMetadata.artist?.toString().orEmpty(),
+            artworkPath = item.mediaId,
         )
     }
 }

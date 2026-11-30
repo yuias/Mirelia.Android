@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.ShortNavigationBar
 import androidx.compose.material3.ShortNavigationBarItem
@@ -57,15 +56,18 @@ import androidx.navigationevent.NavigationEventTransitionState
 import androidx.navigationevent.compose.NavigationBackHandler
 import androidx.navigationevent.compose.rememberNavigationEventState
 import app.rly3h.mirelia.MireliaApplication
-import app.rly3h.mirelia.R
+import app.rly3h.mirelia.engine.OutputStatus
 import app.rly3h.mirelia.playback.PlayerConnection
 import app.rly3h.mirelia.playback.PlayerUiState
 import app.rly3h.mirelia.ui.components.PlayPaths
+import app.rly3h.mirelia.ui.components.appGraph
 import app.rly3h.mirelia.ui.nav.Settings
 import app.rly3h.mirelia.ui.nav.Songs
 import app.rly3h.mirelia.ui.nav.Tab
 import app.rly3h.mirelia.ui.nav.mireliaEntries
 import app.rly3h.mirelia.ui.nav.tabTag
+import app.rly3h.mirelia.ui.player.PlayerActions
+import app.rly3h.mirelia.ui.player.PlayerScreen
 
 internal const val FULL_PLAYER_TAG = "fullPlayer"
 
@@ -75,6 +77,7 @@ fun AppShellRoute(connection: PlayerConnection) {
     val context = LocalContext.current
     val activity = LocalActivity.current
     val player by connection.state.collectAsStateWithLifecycle()
+    val outputStatus by appGraph().outputStatus.collectAsStateWithLifecycle()
 
     var audioGranted by remember { mutableStateOf(isGranted(context, Manifest.permission.READ_MEDIA_AUDIO)) }
     val grantedAtStart = remember { audioGranted }
@@ -121,6 +124,20 @@ fun AppShellRoute(connection: PlayerConnection) {
         onTogglePlay = connection::togglePlay,
         onNext = connection::next,
         onPlay = connection::playPaths,
+        outputStatus = outputStatus,
+        playerActions = remember(connection) {
+            PlayerActions(
+                onTogglePlay = connection::togglePlay,
+                onPrevious = connection::previous,
+                onNext = connection::next,
+                onSeekTo = connection::seekTo,
+                onSetShuffle = connection::setShuffle,
+                onCycleRepeat = connection::cycleRepeat,
+                onJumpTo = connection::jumpTo,
+                onMoveQueueItem = connection::moveQueueItem,
+                onRemoveQueueItem = connection::removeQueueItem,
+            )
+        },
     )
 }
 
@@ -139,6 +156,8 @@ fun AppShell(
     modifier: Modifier = Modifier,
     onPlay: PlayPaths = { _, _, _ -> },
     backStack: NavBackStack<NavKey> = rememberNavBackStack(Songs),
+    playerActions: PlayerActions = PlayerActions(onTogglePlay = onTogglePlay, onNext = onNext),
+    outputStatus: OutputStatus = OutputStatus.NONE,
 ) {
     var expanded by rememberSaveable { mutableStateOf(false) }
     // Not reset when the player state does: it is empty while the app is stopped.
@@ -220,6 +239,9 @@ fun AppShell(
             exit = slideOutVertically { it },
         ) {
             FullPlayerHost(
+                player = player,
+                actions = playerActions,
+                outputStatus = outputStatus,
                 onCollapse = { expanded = false },
                 modifier = Modifier.graphicsLayer {
                     val scale = 1f - 0.1f * backProgress
@@ -231,15 +253,17 @@ fun AppShell(
     }
 }
 
-/** Stands in for the full player screen. */
+/** The full player over the whole window. */
 @Composable
-private fun FullPlayerHost(onCollapse: () -> Unit, modifier: Modifier = Modifier) {
+private fun FullPlayerHost(
+    player: PlayerUiState,
+    actions: PlayerActions,
+    outputStatus: OutputStatus,
+    onCollapse: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     Surface(modifier.fillMaxSize().testTag(FULL_PLAYER_TAG)) {
-        Box(Modifier.safeDrawingPadding()) {
-            IconButton(onClick = onCollapse) {
-                Icon(painterResource(R.drawable.ic_keyboard_arrow_down), stringResource(R.string.collapse_player))
-            }
-        }
+        PlayerScreen(player, actions, onCollapse, Modifier.safeDrawingPadding(), outputStatus)
     }
 }
 
