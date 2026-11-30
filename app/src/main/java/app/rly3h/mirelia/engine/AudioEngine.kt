@@ -150,6 +150,13 @@ class AudioEngine(
     fun stop() = onEngineThread { stopNow() }
 
     /**
+     * The platform's output route changed. Callable from any thread and idempotent: when the
+     * open device is no longer the one the route plans, the stream is reopened on the new route
+     * and a second call finds the device already matching.
+     */
+    fun onOutputRouteChanged() = onEngineThread { routeChangedNow() }
+
+    /**
      * Any scaling would change bit-perfect samples, so the gain is only stored on that path;
      * it applies as soon as the path is not bit-perfect.
      */
@@ -181,6 +188,25 @@ class AudioEngine(
 
     private fun setCurrentNow(item: EngineItem, startMs: Long, play: Boolean) {
         val result = openAndLoadCurrent(item, startMs)
+        if (result == ERR_DEVICE_LOST) {
+            // The device vanished during the open or the load, which `EnginePlayer` treats as
+            // "paused, item kept". Keep the item the same way, so a later `play()` still works,
+            // and retry like a recovery does.
+            scheduler.cancel(RELEASE_KEY)
+            api.stop()
+            if (applied != null) closeDevice(playOutTail = false)
+            session = Session.RELEASED
+            currentItem = item
+            nextItem = null
+            supersededNext.clear()
+            knownRate = 0
+            positionMs = startMs
+            endReached = false
+            isPlaying = false
+            recoveryResume = play
+            postRecoveryRetry()
+            return settle()
+        }
         if (result != 0) return failCurrent(item.token, result)
         // The new engine session has no Next; the caller sets it again.
         nextItem = null
@@ -412,11 +438,21 @@ class AudioEngine(
         return 0
     }
 
-    /** Every close goes through here so that [applied] cannot go stale. */
+    /**
+     * Every close goes through here so that [applied] cannot go stale.
+     *
+     * The native event ring outlives the stream, so a loss that the closed stream queued would
+     * make the next poll recover the stream opened after it. Once `api.closeDevice` returns no
+     * more events of the closed stream can arrive, so the queue is drained here: errors are
+     * still reported, everything else belongs to the stream that is gone.
+     */
     private fun closeDevice(playOutTail: Boolean) {
         api.closeDevice(playOutTail)
         applied = null
         status = OutputStatus.NONE
+        for (event in api.pollEvents().sortedBy { it.timeNs }) {
+            if (event.kind == EventKind.ERROR) notifyError(event.token, event.code)
+        }
     }
 
     /**
@@ -465,8 +501,9 @@ class AudioEngine(
     }
 
     /**
-     * The device of an `ACTIVE` session died. Pauses so that the pump stops consuming audio,
-     * closes the dead stream, and reopens on the current route at the stored position. The
+     * The open stream of an `ACTIVE` session is dead or on the wrong route. Pauses so that the
+     * pump stops consuming audio, closes the stream, and reopens on the planned route at the
+     * stored position. The
      * session is `RELEASED` meanwhile, so seeks and Next edits only update stored state.
      * One retry follows after [RECOVERY_RETRY_MS]; if that fails too the session stays
      * paused and [ERR_DEVICE_LOST] is reported.
@@ -476,8 +513,8 @@ class AudioEngine(
         api.pause()
         isPlaying = false
         scheduler.cancel(RELEASE_KEY)
-        // `positionMs` was reconciled by the poll that saw the event. The session is still
-        // ACTIVE here, so the tail policy cuts; the backend only closes a dead stream anyway.
+        // `positionMs` was reconciled by the caller (the poll or the route change). The session
+        // is still ACTIVE here, so the tail policy cuts.
         closeDevice(playOutTail = session == Session.DRAINED)
         session = Session.RELEASED
         recoveryResume = resume
@@ -488,10 +525,29 @@ class AudioEngine(
         val result = reopenCurrent(item)
         when {
             result == 0 -> applyPlayIntent(recoveryResume, item.token)
-            !retry -> scheduler.postDelayed(RECOVERY_KEY, RECOVERY_RETRY_MS) {
-                currentItem?.let { reopenAfterLoss(it, retry = true) }
-            }
+            !retry -> postRecoveryRetry()
             else -> notifyError(item.token, ERR_DEVICE_LOST)
+        }
+        settle()
+    }
+
+    private fun postRecoveryRetry() = scheduler.postDelayed(RECOVERY_KEY, RECOVERY_RETRY_MS) {
+        currentItem?.let { reopenAfterLoss(it, retry = true) }
+    }
+
+    /**
+     * Reopens the stream when the route now plans another device than the open one. Only an
+     * `ACTIVE` session has a stream to move; the other sessions open on the route of their
+     * next open.
+     */
+    private fun routeChangedNow() {
+        reconcile(api.position())
+        val item = currentItem
+        val open = applied
+        if (session == Session.ACTIVE && item != null && open != null &&
+            routing.planFor(item.path).deviceId != open.deviceId
+        ) {
+            return recoverDevice(item)
         }
         settle()
     }
