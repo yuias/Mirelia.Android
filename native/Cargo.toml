@@ -9,7 +9,7 @@ publish = false
 
 [workspace.dependencies]
 # Pinned by full commit hash so the audio core cannot change under a moved ref.
-mirelia-audio = { git = "https://github.com/yuias/Mirelia", rev = "7108518b6de7f51e4069f23307f6bf555c1da21f" }
+mirelia-audio = { git = "https://github.com/yuias/Mirelia", rev = "762f76f367571d57a89adf607ad2cd066f702421" }
 jni = "0.22"
 
 [profile.release]
