@@ -31,10 +31,7 @@ object M3uResolver {
         remaps: List<RootRemap>,
         baseDir: String?,
     ): M3uResolution {
-        val remapKeys = remaps
-            .map { PathKey.of(it.from).trimEnd('/') to it.to }
-            .filter { it.first.isNotEmpty() }
-            .sortedByDescending { it.first.length }
+        val remapKeys = remapKeys(remaps)
         val base = baseDir?.takeIf { it.isNotBlank() }
         val tailIndex by lazy { buildTailIndex(index) }
 
@@ -45,6 +42,27 @@ object M3uResolver {
             if (path != null) resolved.add(path) else unresolved.add(UnresolvedEntry(entry.lineNumber, entry.raw))
         }
         return M3uResolution(resolved, unresolved)
+    }
+
+    /**
+     * The remap step of [resolve]: [path] with the longest matching remap root replaced by its
+     * target, or null when no root contains it. Separators, `.`/`..` segments and the Unicode
+     * form are normalized as in [PathKey.tidy]; the case of what follows the root is kept.
+     */
+    fun remap(path: String, remaps: List<RootRemap>): String? = remapPath(path, remapKeys(remaps))
+
+    /** The roots as `PathKey`s with their targets, longest root first. */
+    private fun remapKeys(remaps: List<RootRemap>): List<Pair<String, String>> = remaps
+        .map { PathKey.of(it.from).trimEnd('/') to it.to }
+        .filter { it.first.isNotEmpty() }
+        .sortedByDescending { it.first.length }
+
+    private fun remapPath(path: String, remapKeys: List<Pair<String, String>>): String? {
+        val key = PathKey.of(path)
+        val (from, to) = remapKeys.firstOrNull { (from, _) -> key == from || key.startsWith("$from/") } ?: return null
+        val rest = PathKey.segments(PathKey.tidy(path)).drop(PathKey.segments(from).size).joinToString("/")
+        val root = to.trimEnd('/', '\\')
+        return if (rest.isEmpty()) root else "$root/$rest"
     }
 
     private fun resolveEntry(
@@ -65,10 +83,7 @@ object M3uResolver {
 
         for (candidate in candidates) {
             if (isAbsolute(candidate)) {
-                val key = PathKey.of(candidate)
-                val remapped = remapKeys.firstOrNull { (from, _) -> key == from || key.startsWith("$from/") }
-                    ?.let { (from, to) -> PathKey.of(to.trimEnd('/', '\\') + "/" + key.substring(from.length)) }
-                val hit = (remapped?.let(index::get)) ?: index[key]
+                val hit = remapPath(candidate, remapKeys)?.let { index[PathKey.of(it)] } ?: index[PathKey.of(candidate)]
                 if (hit != null) return hit
             }
         }

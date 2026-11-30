@@ -160,4 +160,19 @@ class M3uResolverTest {
         val result = resolve("/../../etc/passwd", "../../../etc/passwd", baseDir = "/a")
         assertTrue(result.resolved.isEmpty())
     }
+
+    @Test
+    fun remapKeepsTheCaseOfTheRest() {
+        val remaps = listOf(
+            RootRemap(windowsMusic, "/nowhere/"),
+            RootRemap(windowsMusic + "Artist", "/storage/emulated/0/Music/Artist/"),
+        )
+        assertEquals(
+            "/storage/emulated/0/Music/Artist/Album/01 Song.flac",
+            M3uResolver.remap("d:" + "\\MUSIC\\Artist\\.\\Album\\01 Song.flac", remaps),
+        )
+        assertEquals("/nowhere/Other/Song.flac", M3uResolver.remap(windowsMusic + "Other\\Song.flac", remaps))
+        assertEquals("/storage/emulated/0/Music/Artist", M3uResolver.remap(windowsMusic + "Artist", remaps))
+        assertEquals(null, M3uResolver.remap("/somewhere/else.flac", remaps))
+    }
 }

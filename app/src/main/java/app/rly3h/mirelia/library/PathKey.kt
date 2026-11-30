@@ -13,7 +13,10 @@ object PathKey {
      * A key is `/`-separated. An absolute path keeps its leading `/` (the root is `/`),
      * and `..` cannot climb above it. A relative path keeps leading `..` segments.
      */
-    fun of(path: String): String {
+    fun of(path: String): String = tidy(path).lowercase(Locale.ROOT)
+
+    /** [path] normalized as [of] does, but with its letter case kept. */
+    fun tidy(path: String): String {
         val unified = Normalizer.normalize(path, Normalizer.Form.NFC).replace('\\', '/')
         val absolute = unified.startsWith('/')
         val kept = ArrayList<String>()
@@ -28,7 +31,7 @@ object PathKey {
             }
         }
         val joined = kept.joinToString("/")
-        return (if (absolute) "/$joined" else joined).lowercase(Locale.ROOT)
+        return if (absolute) "/$joined" else joined
     }
 
     /** The non-empty segments of a [key] produced by [of]. */
