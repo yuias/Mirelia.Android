@@ -105,6 +105,9 @@ dependencies {
     implementation(libs.lifecycle.runtime.compose)
     implementation(libs.lifecycle.viewmodel.compose)
     implementation(libs.media3.common)
+    implementation(libs.media3.session)
+    implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.kotlinx.coroutines.guava)
     debugImplementation(libs.compose.ui.tooling)
 
     testImplementation(libs.junit)

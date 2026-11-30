@@ -1,11 +1,13 @@
 package app.rly3h.mirelia.playback
 
 import android.os.Looper
+import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.SimpleBasePlayer
+import androidx.media3.common.util.UnstableApi
 import app.rly3h.mirelia.engine.AudioEngine
 import app.rly3h.mirelia.engine.EngineItem
 import app.rly3h.mirelia.engine.PlaybackSnapshot
@@ -28,6 +30,7 @@ import kotlin.random.Random
  * Auto-advance is not gapless yet: the engine's Next slot is never used, and the next entry
  * is loaded as Current when the engine reports that the current one ended.
  */
+@OptIn(UnstableApi::class)
 class EnginePlayer(
     engineFactory: (AudioEngine.Listener) -> AudioEngine,
     private val clock: () -> Long,
