@@ -53,6 +53,12 @@ class AudioEngine(
 
         /** The engine drained its queue and sits Idle with its worker alive. */
         DRAINED,
+
+        /**
+         * The device is closed; the current item, its rate and the position are kept so that
+         * `play` can resume. Unrelated to [destroyed], which ends the whole wrapper.
+         */
+        RELEASED,
     }
 
     // Engine-thread state.
@@ -99,6 +105,7 @@ class AudioEngine(
     fun release() = onEngineThread {
         destroyed = true
         scheduler.cancel(WAKE_KEY)
+        scheduler.cancel(RELEASE_KEY)
         api.listenForWake(null)
         api.release()
         session = Session.NONE
@@ -109,11 +116,8 @@ class AudioEngine(
     }
 
     private fun setCurrentNow(item: EngineItem, startMs: Long, play: Boolean) {
-        if (!deviceOpen) {
-            val result = api.openDevice()
-            if (result != 0) return failCurrent(item.token, result)
-            deviceOpen = true
-        }
+        val opened = openDeviceIfClosed()
+        if (opened != 0) return failCurrent(item.token, opened)
         val result = loadCurrent(item, startMs)
         if (result != 0) return failCurrent(item.token, result)
         // The new engine session has no Next; the caller sets it again.
@@ -142,8 +146,11 @@ class AudioEngine(
         reconcile(api.position())
         when (session) {
             Session.NONE -> {}
-            Session.ACTIVE -> applyPlayIntent(true, currentItem?.token ?: 0)
-            Session.DRAINED -> restartDrained()
+            Session.ACTIVE -> {
+                scheduler.cancel(RELEASE_KEY)
+                applyPlayIntent(true, currentItem?.token ?: 0)
+            }
+            Session.DRAINED, Session.RELEASED -> restartStored()
         }
         settle()
     }
@@ -154,6 +161,8 @@ class AudioEngine(
         reconcile(api.position())
         if (session == Session.ACTIVE) api.pause()
         isPlaying = false
+        // A drained session keeps the shorter release its drain scheduled.
+        if (session == Session.ACTIVE) scheduleIdleRelease()
         settle()
     }
 
@@ -171,7 +180,10 @@ class AudioEngine(
     }
 
     private fun stopNow() {
+        scheduler.cancel(RELEASE_KEY)
         api.stop()
+        // An explicit stop cuts the tail, also after a drain.
+        if (deviceOpen) closeDevice(playOutTail = false)
         session = Session.NONE
         currentItem = null
         nextItem = null
@@ -193,6 +205,8 @@ class AudioEngine(
         val startFrame = if (rateKnown) startMs * knownRate / 1000 else 0L
         val result = api.load(SLOT_CURRENT, item.path, startFrame, item.token, session == Session.DRAINED)
         if (result != 0) return result
+        // The new load replaces any pending release.
+        scheduler.cancel(RELEASE_KEY)
         if (!rateKnown) knownRate = 0
         currentItem = item
         session = Session.ACTIVE
@@ -217,16 +231,50 @@ class AudioEngine(
         }
     }
 
+    /** Opens the device unless it is open. Returns the engine's result. */
+    private fun openDeviceIfClosed(): Int {
+        if (deviceOpen) return 0
+        val result = api.openDevice()
+        if (result == 0) deviceOpen = true
+        return result
+    }
+
+    /** Every close goes through here so that the device-open flag cannot go stale. */
+    private fun closeDevice(playOutTail: Boolean) {
+        api.closeDevice(playOutTail)
+        deviceOpen = false
+    }
+
+    /**
+     * Closes the device and keeps the item, its rate and the position for a later `play`.
+     * The tail plays out only when the session drained on its own.
+     */
+    private fun releaseNow() {
+        scheduler.cancel(RELEASE_KEY)
+        closeDevice(playOutTail = session == Session.DRAINED)
+        // Nothing to resume without an item (a failed load clears it).
+        session = if (currentItem == null) Session.NONE else Session.RELEASED
+        isPlaying = false
+        settle()
+    }
+
     /**
      * Upstream trap: `play()` on a drained session reports Playing in silence, and Next
-     * loaded there sticks at the end. So the current item is loaded again first.
+     * loaded there sticks at the end. So the current item is loaded again first. A released
+     * session needs the same re-load, after its device is opened again.
      */
-    private fun restartDrained() {
+    private fun restartStored() {
         val item = currentItem ?: return
+        val opened = openDeviceIfClosed()
+        if (opened != 0) return notifyError(item.token, opened)
         val duration = item.durationMs
         val startMs = if (endReached || (duration > 0 && positionMs >= duration)) 0 else positionMs
         val result = loadCurrent(item, startMs)
-        if (result != 0) return notifyError(item.token, result)
+        if (result != 0) {
+            // Do not leave a device open that this resume opened.
+            if (session == Session.RELEASED) closeDevice(playOutTail = false)
+            return notifyError(item.token, result)
+        }
         nextItem?.let(::loadNext)
         applyPlayIntent(true, item.token)
     }
@@ -236,11 +284,20 @@ class AudioEngine(
         val result = if (play) api.play() else api.pause()
         isPlaying = play && result == 0
         if (result != 0) notifyError(token, result)
+        if (!isPlaying) scheduleIdleRelease()
     }
 
-    /** A failed load leaves the engine as it was (upstream opens the decoder first); stop it. */
+    /** An open device that is not playing is released after [IDLE_RELEASE_MS]. */
+    private fun scheduleIdleRelease() = scheduler.postDelayed(RELEASE_KEY, IDLE_RELEASE_MS) { releaseNow() }
+
+    /**
+     * A failed load leaves the engine as it was (upstream opens the decoder first); stop it.
+     * Upstream `stop()` leaves the stream running, so the device is closed as well.
+     */
     private fun failCurrent(token: Long, code: Int) {
+        scheduler.cancel(RELEASE_KEY)
         api.stop()
+        if (deviceOpen) closeDevice(playOutTail = session == Session.DRAINED)
         session = Session.NONE
         currentItem = null
         nextItem = null
@@ -262,11 +319,14 @@ class AudioEngine(
         val deviceEvent = events.firstOrNull {
             it.kind == EventKind.DEVICE_LOST || it.kind == EventKind.DEVICE_CHANGED
         }
-        // A drained session has nothing to lose; its release comes with the idle release.
         if (deviceEvent != null && session == Session.ACTIVE) {
             api.pause()
             isPlaying = false
             notifyError(currentItem?.token ?: deviceEvent.token, ERR_DEVICE_LOST)
+            scheduleIdleRelease()
+        } else if (deviceEvent != null && session == Session.DRAINED) {
+            // A drained session has nothing to lose; its stream is dead, so this close is immediate.
+            return releaseNow()
         }
         settle()
     }
@@ -295,6 +355,8 @@ class AudioEngine(
             isPlaying = false
             positionMs = durationMs(current, pos).takeIf { it > 0 } ?: positionMs
             postToListener { listener.onCurrentEnded(current.token) }
+            // Not at once: the device buffer still plays out, and replaying needs no reopen.
+            scheduler.postDelayed(RELEASE_KEY, END_RELEASE_MS) { releaseNow() }
         }
         trustedPositionMs(pos)?.let { positionMs = it }
     }
@@ -347,6 +409,9 @@ class AudioEngine(
         const val SLOT_CURRENT = 0
         const val SLOT_NEXT = 1
         const val WAKE_KEY = "wake"
+        const val RELEASE_KEY = "release"
+        const val IDLE_RELEASE_MS = 15_000L
+        const val END_RELEASE_MS = 2_000L
         const val ERR_DEVICE_LOST = -3
     }
 }
