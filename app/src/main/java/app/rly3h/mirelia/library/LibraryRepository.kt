@@ -23,6 +23,8 @@ data class SongItem(
     val discNumber: Int?,
     val artworkPath: String?,
     val year: Int? = null,
+    /** The row id of the track, which playlists refer to. */
+    val id: Long = 0,
 )
 
 /** One album. [artworkPath] is the path of its first track that has artwork, if any. */
@@ -46,35 +48,23 @@ data class ArtistItem(
  * mapping to row models runs off the collector's thread.
  */
 class LibraryRepository(private val dao: TrackDao) {
-    val songs: Flow<List<SongItem>> = dao.songs().mapRows(::songItem)
+    val songs: Flow<List<SongItem>> = dao.songs().mapRows(TrackEntity::toSongItem)
 
     val albums: Flow<List<AlbumItem>> = dao.albums().mapRows(::albumItem)
 
     val artists: Flow<List<ArtistItem>> = dao.artists().mapRows(::artistItem)
 
     /** The tracks of an album, ordered by disc, track number, then title. */
-    fun albumTracks(albumKey: String): Flow<List<SongItem>> = dao.albumTracks(albumKey).mapRows(::songItem)
+    fun albumTracks(albumKey: String): Flow<List<SongItem>> = dao.albumTracks(albumKey).mapRows(TrackEntity::toSongItem)
 
     /** The albums that have at least one track listed under this artist. */
     fun artistAlbums(artistKey: String): Flow<List<AlbumItem>> = dao.artistAlbums(artistKey).mapRows(::albumItem)
 
     /** Every track listed under this artist, ordered by album, disc, track number, then title. */
-    fun artistTracks(artistKey: String): Flow<List<SongItem>> = dao.artistTracks(artistKey).mapRows(::songItem)
+    fun artistTracks(artistKey: String): Flow<List<SongItem>> = dao.artistTracks(artistKey).mapRows(TrackEntity::toSongItem)
 
     private fun <T, R> Flow<List<T>>.mapRows(transform: (T) -> R): Flow<List<R>> =
         map { rows -> rows.map(transform) }.flowOn(Dispatchers.Default)
-
-    private fun songItem(track: TrackEntity) = SongItem(
-        path = track.path,
-        title = track.title,
-        artist = track.artist?.takeIf { it.isNotBlank() },
-        album = track.album?.takeIf { it.isNotBlank() },
-        durationMs = track.durationMs,
-        trackNumber = track.trackNumber,
-        discNumber = track.discNumber,
-        artworkPath = track.path.takeIf { track.hasArtwork },
-        year = track.year,
-    )
 
     private fun albumItem(row: AlbumRow) = AlbumItem(
         albumKey = row.albumKey,
@@ -91,3 +81,16 @@ class LibraryRepository(private val dao: TrackDao) {
         trackCount = row.trackCount,
     )
 }
+
+internal fun TrackEntity.toSongItem() = SongItem(
+    path = path,
+    title = title,
+    artist = artist?.takeIf { it.isNotBlank() },
+    album = album?.takeIf { it.isNotBlank() },
+    durationMs = durationMs,
+    trackNumber = trackNumber,
+    discNumber = discNumber,
+    artworkPath = path.takeIf { hasArtwork },
+    year = year,
+    id = id,
+)

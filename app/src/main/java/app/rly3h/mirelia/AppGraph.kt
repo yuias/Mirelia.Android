@@ -12,6 +12,7 @@ import app.rly3h.mirelia.library.MediaStoreDiscovery
 import app.rly3h.mirelia.library.NativeTags
 import app.rly3h.mirelia.library.TagReader
 import app.rly3h.mirelia.library.db.MireliaDatabase
+import app.rly3h.mirelia.playlist.PlaylistRepository
 import app.rly3h.mirelia.settings.SettingsStore
 import kotlinx.coroutines.flow.MutableStateFlow
 
@@ -33,6 +34,8 @@ class AppGraph(private val context: Context) {
     val trackDao by lazy { database.trackDao() }
 
     val libraryRepository by lazy { LibraryRepository(trackDao) }
+
+    val playlistRepository by lazy { PlaylistRepository(database.playlistDao()) }
 
     /** Reads embedded artwork through the native library, which loads on the first read. */
     val artworkSource = ArtworkSource { path -> NativeTags.readArtwork(path) }
