@@ -1,0 +1,405 @@
+package app.rly3h.mirelia.engine
+
+import java.util.concurrent.Executor
+
+/**
+ * [token] is fresh per `EnginePlayer` load and never 0. [AudioEngine] reuses it only when it
+ * re-loads the same item itself (after a drain or a planned reopen).
+ */
+data class EngineItem(val token: Long, val path: String, val durationMs: Long)
+
+data class PlaybackSnapshot(
+    val token: Long,
+    val isPlaying: Boolean,
+    val isBuffering: Boolean,
+    val positionMs: Long,
+    val atElapsedRealtimeMs: Long,
+)
+
+/**
+ * Drives one [EngineApi]. The wrapper, not the engine, is the authority for the current and
+ * next item, the position and the playing intent; engine readings are used only where they
+ * are trustworthy (see [trustedPositionMs]).
+ *
+ * Every public method posts to [scheduler]; every [EngineApi] call runs on that thread.
+ */
+class AudioEngine(
+    private val api: EngineApi,
+    private val scheduler: EngineScheduler,
+    private val clock: () -> Long,
+    private val callbackExecutor: Executor,
+    private val listener: Listener,
+) {
+    /** Invoked on the callback executor. */
+    interface Listener {
+        fun onSnapshot(s: PlaybackSnapshot)
+
+        /** The engine auto-advanced into the preloaded Next item. */
+        fun onAdvanced(token: Long)
+
+        /** The current item finished and nothing was preloaded. */
+        fun onCurrentEnded(token: Long)
+
+        /** Next was not preloaded; it can still be loaded as Current later. */
+        fun onNextRejected(token: Long)
+
+        fun onError(token: Long, code: Int)
+    }
+
+    private enum class Session {
+        NONE,
+
+        ACTIVE,
+
+        /** The engine drained its queue and sits Idle with its worker alive. */
+        DRAINED,
+    }
+
+    // Engine-thread state.
+    private var session = Session.NONE
+    private var currentItem: EngineItem? = null
+    private var nextItem: EngineItem? = null
+
+    /** Source rate of [currentItem], 0 until a load of it succeeded. */
+    private var knownRate = 0
+    private var positionMs = 0L
+
+    /** The current item drained on its own and was not seeked since. */
+    private var endReached = false
+    private val frameAnchor = FrameAnchor()
+    private var lastReadMs = 0L
+    private var isPlaying = false
+        set(value) {
+            if (field != value) frameAnchor.onPlayingChanged(value, clock())
+            field = value
+        }
+    private var deviceOpen = false
+    private var destroyed = false
+
+    init {
+        onEngineThread { api.listenForWake { scheduler.post { if (!destroyed) poll() } } }
+    }
+
+    fun setCurrent(item: EngineItem, startMs: Long, play: Boolean) =
+        onEngineThread { setCurrentNow(item, startMs.coerceAtLeast(0), play) }
+
+    /** Null clears Next. */
+    fun setNext(item: EngineItem?) = onEngineThread { setNextNow(item) }
+
+    fun play() = onEngineThread { playNow() }
+
+    fun pause() = onEngineThread { pauseNow() }
+
+    fun seekTo(ms: Long) = onEngineThread { seekNow(ms.coerceAtLeast(0)) }
+
+    fun stop() = onEngineThread { stopNow() }
+
+    fun setVolume(gain: Float) = onEngineThread { api.setVolume(gain) }
+
+    fun release() = onEngineThread {
+        destroyed = true
+        scheduler.cancel(WAKE_KEY)
+        api.listenForWake(null)
+        api.release()
+        session = Session.NONE
+    }
+
+    private fun onEngineThread(block: () -> Unit) {
+        scheduler.post { if (!destroyed) block() }
+    }
+
+    private fun setCurrentNow(item: EngineItem, startMs: Long, play: Boolean) {
+        if (!deviceOpen) {
+            val result = api.openDevice()
+            if (result != 0) return failCurrent(item.token, result)
+            deviceOpen = true
+        }
+        val result = loadCurrent(item, startMs)
+        if (result != 0) return failCurrent(item.token, result)
+        // The new engine session has no Next; the caller sets it again.
+        nextItem = null
+        applyPlayIntent(play, item.token)
+        settle()
+    }
+
+    private fun setNextNow(item: EngineItem?) {
+        if (item == null && nextItem == null) return
+        // The engine may have advanced into the old Next, or drained, without a poll seeing it.
+        reconcile(api.position())
+        if (session != Session.ACTIVE) {
+            // A drained session must not load Next (upstream plays it and then sticks at the
+            // end); `playNow` loads it after re-loading Current.
+            nextItem = item
+            return settle()
+        }
+        if (nextItem != null) api.clear(SLOT_NEXT)
+        nextItem = item
+        if (item != null) loadNext(item)
+        settle()
+    }
+
+    private fun playNow() {
+        reconcile(api.position())
+        when (session) {
+            Session.NONE -> {}
+            Session.ACTIVE -> applyPlayIntent(true, currentItem?.token ?: 0)
+            Session.DRAINED -> restartDrained()
+        }
+        settle()
+    }
+
+    private fun pauseNow() {
+        // Upstream `pause()` overwrites Idle with Paused, which would hide a drain that no
+        // poll has seen yet.
+        reconcile(api.position())
+        if (session == Session.ACTIVE) api.pause()
+        isPlaying = false
+        settle()
+    }
+
+    private fun seekNow(ms: Long) {
+        // An unseen drain or advance must be handled before the target replaces the position.
+        reconcile(api.position())
+        positionMs = ms
+        endReached = false
+        if (session == Session.ACTIVE) {
+            val rate = knownRate.takeIf { it > 0 } ?: api.position().sampleRate
+            if (rate > 0) api.seek(ms * rate / 1000)
+            frameAnchor.set(ms, isPlaying, clock())
+        }
+        settle()
+    }
+
+    private fun stopNow() {
+        api.stop()
+        session = Session.NONE
+        currentItem = null
+        nextItem = null
+        knownRate = 0
+        positionMs = 0
+        endReached = false
+        isPlaying = false
+        settle()
+    }
+
+    /**
+     * The only place that calls `load(Current)`. Sets `ACTIVE` on success.
+     *
+     * The tail policy lives here: the device plays its tail out only when the session
+     * drained on its own, and a skip or a user choice cuts it.
+     */
+    private fun loadCurrent(item: EngineItem, startMs: Long): Int {
+        val rateKnown = item.token == currentItem?.token && knownRate > 0
+        val startFrame = if (rateKnown) startMs * knownRate / 1000 else 0L
+        val result = api.load(SLOT_CURRENT, item.path, startFrame, item.token, session == Session.DRAINED)
+        if (result != 0) return result
+        if (!rateKnown) knownRate = 0
+        currentItem = item
+        session = Session.ACTIVE
+        positionMs = startMs
+        endReached = false
+        // Also covers a same-token re-load, which keeps the old frame published.
+        frameAnchor.set(startMs, isPlaying, clock())
+        // Upstream stores the source rate before `load` returns.
+        val rate = api.position().sampleRate
+        if (rate > 0) knownRate = rate
+        // A new item's rate was unknown before the load, so seek instead of using start_frame.
+        if (!rateKnown && startMs > 0 && knownRate > 0) api.seek(startMs * knownRate / 1000)
+        return 0
+    }
+
+    private fun loadNext(item: EngineItem) {
+        // Next never drops a stream, so there is no tail to play out.
+        val result = api.load(SLOT_NEXT, item.path, 0, item.token, false)
+        if (result != 0) {
+            nextItem = null
+            postToListener { listener.onNextRejected(item.token) }
+        }
+    }
+
+    /**
+     * Upstream trap: `play()` on a drained session reports Playing in silence, and Next
+     * loaded there sticks at the end. So the current item is loaded again first.
+     */
+    private fun restartDrained() {
+        val item = currentItem ?: return
+        val duration = item.durationMs
+        val startMs = if (endReached || (duration > 0 && positionMs >= duration)) 0 else positionMs
+        val result = loadCurrent(item, startMs)
+        if (result != 0) return notifyError(item.token, result)
+        nextItem?.let(::loadNext)
+        applyPlayIntent(true, item.token)
+    }
+
+    /** After a load: Current keeps the engine's play state, so the intent is set explicitly. */
+    private fun applyPlayIntent(play: Boolean, token: Long) {
+        val result = if (play) api.play() else api.pause()
+        isPlaying = play && result == 0
+        if (result != 0) notifyError(token, result)
+    }
+
+    /** A failed load leaves the engine as it was (upstream opens the decoder first); stop it. */
+    private fun failCurrent(token: Long, code: Int) {
+        api.stop()
+        session = Session.NONE
+        currentItem = null
+        nextItem = null
+        knownRate = 0
+        positionMs = 0
+        endReached = false
+        isPlaying = false
+        notifyError(token, code)
+        settle()
+    }
+
+    private fun poll() {
+        // The rings drop silently and a batch is not time-ordered.
+        val events = api.pollEvents().sortedBy { it.timeNs }
+        reconcile(api.position())
+        for (event in events) {
+            if (event.kind == EventKind.ERROR) notifyError(event.token, event.code)
+        }
+        val deviceEvent = events.firstOrNull {
+            it.kind == EventKind.DEVICE_LOST || it.kind == EventKind.DEVICE_CHANGED
+        }
+        // A drained session has nothing to lose; its release comes with the idle release.
+        if (deviceEvent != null && session == Session.ACTIVE) {
+            api.pause()
+            isPlaying = false
+            notifyError(currentItem?.token ?: deviceEvent.token, ERR_DEVICE_LOST)
+        }
+        settle()
+    }
+
+    /**
+     * Brings the wrapper in line with the engine's position. Events are hints, so this runs
+     * on every reading, in this order.
+     */
+    private fun reconcile(pos: EnginePosition) {
+        val next = nextItem
+        // Any state: a short Next can drain completely between two polls.
+        if (next != null && pos.token == next.token) {
+            currentItem = next
+            nextItem = null
+            positionMs = 0
+            if (pos.sampleRate > 0) knownRate = pos.sampleRate
+            // The advance happened somewhere since the last reading.
+            frameAnchor.set(0, isPlaying, clock(), playedMs = clock() - lastReadMs)
+            postToListener { listener.onAdvanced(next.token) }
+        }
+        lastReadMs = clock()
+        val current = currentItem ?: return
+        if (pos.state == EngineState.IDLE && session == Session.ACTIVE && isPlaying) {
+            session = Session.DRAINED
+            endReached = true
+            isPlaying = false
+            positionMs = durationMs(current, pos).takeIf { it > 0 } ?: positionMs
+            postToListener { listener.onCurrentEnded(current.token) }
+        }
+        trustedPositionMs(pos)?.let { positionMs = it }
+    }
+
+    /**
+     * The engine's frame is used only while it is Playing or Stalled and belongs to the
+     * current item: `load(Current)` leaves the published token and frame of the previous
+     * track, a paused engine keeps a stale frame, and a seek's rebase lands only once audio
+     * flows ([FrameAnchor] covers that last case). Token 0 means nothing was published yet.
+     */
+    private fun trustedPositionMs(pos: EnginePosition): Long? {
+        val current = currentItem ?: return null
+        if (pos.state != EngineState.PLAYING && pos.state != EngineState.STALLED) return null
+        if (pos.token == 0L || pos.token != current.token || pos.sampleRate <= 0) return null
+        val frameMs = pos.frame * 1000 / pos.sampleRate
+        return frameMs.takeIf { frameAnchor.accepts(it, clock()) }
+    }
+
+    private fun durationMs(item: EngineItem, pos: EnginePosition): Long = when {
+        item.durationMs > 0 -> item.durationMs
+        pos.token == item.token && pos.sampleRate > 0 && pos.totalFrames > 0 ->
+            pos.totalFrames * 1000 / pos.sampleRate
+        else -> -1
+    }
+
+    /**
+     * Reconciles, publishes a snapshot and plans the next wake. Ends every state change.
+     */
+    private fun settle() {
+        val pos = api.position()
+        reconcile(pos)
+        val current = currentItem
+        val snapshot = PlaybackSnapshot(
+            token = current?.token ?: 0,
+            isPlaying = isPlaying,
+            isBuffering = pos.state == EngineState.STALLED,
+            positionMs = positionMs,
+            atElapsedRealtimeMs = clock(),
+        )
+        postToListener { listener.onSnapshot(snapshot) }
+        val delay = nextWakeDelayMs(pos.state, positionMs, current?.let { durationMs(it, pos) } ?: -1)
+        if (delay == null) scheduler.cancel(WAKE_KEY) else scheduler.postDelayed(WAKE_KEY, delay) { poll() }
+    }
+
+    private fun notifyError(token: Long, code: Int) = postToListener { listener.onError(token, code) }
+
+    private fun postToListener(block: () -> Unit) = callbackExecutor.execute(block)
+
+    private companion object {
+        const val SLOT_CURRENT = 0
+        const val SLOT_NEXT = 1
+        const val WAKE_KEY = "wake"
+        const val ERR_DEVICE_LOST = -3
+    }
+}
+
+/**
+ * Upstream publishes no event when a seek's rebase tag or a track-start tag lands. Both apply
+ * in the first render callback after `play()`, and `pub_frame` is not written while paused, so
+ * until then `position()` still carries the frame from before the seek, load or advance.
+ *
+ * After such a change the wrapper therefore believes an engine frame only when it lies in the
+ * range the position can have reached: from the target up to the target plus the time spent
+ * playing since, each side widened by [TOLERANCE_MS]. After [MAX_RUN_MS] of playing the frame
+ * is believed whatever it says, so a seek that landed far from its target cannot freeze the
+ * position for good.
+ */
+private class FrameAnchor {
+    private var active = false
+    private var targetMs = 0L
+    private var playedMs = 0L
+
+    /** Clock reading when playing resumed, or -1 while not playing. */
+    private var runningSince = -1L
+
+    fun set(targetMs: Long, playing: Boolean, now: Long, playedMs: Long = 0) {
+        active = true
+        this.targetMs = targetMs
+        this.playedMs = playedMs
+        runningSince = if (playing) now else -1
+    }
+
+    fun onPlayingChanged(playing: Boolean, now: Long) {
+        if (!active) return
+        if (playing && runningSince < 0) {
+            runningSince = now
+        } else if (!playing && runningSince >= 0) {
+            playedMs += now - runningSince
+            runningSince = -1
+        }
+    }
+
+    /** True when [frameMs] can be believed. Clears the anchor on acceptance. */
+    fun accepts(frameMs: Long, now: Long): Boolean {
+        if (!active) return true
+        val played = playedMs + if (runningSince >= 0) now - runningSince else 0
+        if (played >= MAX_RUN_MS || frameMs in (targetMs - TOLERANCE_MS)..(targetMs + played + TOLERANCE_MS)) {
+            active = false
+            return true
+        }
+        return false
+    }
+
+    private companion object {
+        const val TOLERANCE_MS = 1_000L
+        const val MAX_RUN_MS = 10_000L
+    }
+}
