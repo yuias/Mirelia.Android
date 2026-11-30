@@ -147,6 +147,76 @@ class AudioEngineRecoveryTest {
         assertTrue(h.lastSnapshot.isPlaying)
     }
 
+    /** A device loss that fails to reopen, so that a retry is pending; the next open succeeds. */
+    private fun waitingForRetry(): EngineHarness {
+        val h = playing()
+        h.api.openResult = -8
+        h.loseDevice()
+        h.api.openResult = 0
+        assertEquals(500L, h.scheduler.pendingDelayMs("recovery"))
+        return h
+    }
+
+    /** Runs [block] during the retry wait: no retry stays pending, and the 500 ms add no open or load. */
+    private fun EngineHarness.assertRetryCancelledBy(block: EngineHarness.() -> Unit) {
+        block()
+        assertNull(scheduler.pendingDelayMs("recovery"))
+        val opens = api.calls("openDevice").size
+        val loads = api.calls("load").size
+
+        scheduler.advanceBy(500)
+        assertEquals(opens, api.calls("openDevice").size)
+        assertEquals(loads, api.calls("load").size)
+    }
+
+    @Test
+    fun stopDuringRetryWaitCancelsTheRetry() {
+        val h = waitingForRetry()
+        h.assertRetryCancelledBy { run { stop() } }
+        assertEquals(2, h.api.calls("openDevice").size)
+        assertTrue(h.listener.log.isEmpty())
+        assertFalse(h.lastSnapshot.isPlaying)
+    }
+
+    @Test
+    fun setCurrentDuringRetryWaitCancelsTheRetry() {
+        val h = waitingForRetry()
+        h.assertRetryCancelledBy { run { setCurrent(item(2), 0, true) } }
+        // This call's own open and load, and no more.
+        assertEquals(3, h.api.calls("openDevice").size)
+        assertEquals(listOf(1L, 2L), h.api.calls("load").map { it.args[3] })
+        assertTrue(h.lastSnapshot.isPlaying)
+        assertTrue(h.listener.log.isEmpty())
+    }
+
+    @Test
+    fun failingSetCurrentDuringRetryWaitCancelsTheRetry() {
+        val h = waitingForRetry()
+        h.api.loadResult = { _, _ -> -7 }
+        h.assertRetryCancelledBy { run { setCurrent(item(2), 0, true) } }
+        assertEquals(listOf("error:2:-7"), h.listener.log)
+        assertEquals(3, h.api.calls("openDevice").size)
+        assertFalse(h.lastSnapshot.isPlaying)
+    }
+
+    @Test
+    fun skipToNextDuringRetryWaitCancelsTheRetry() {
+        val h = playing()
+        h.run { setNext(item(2)) }
+        h.api.openResult = -8
+        h.loseDevice()
+        h.api.openResult = 0
+        assertEquals(500L, h.scheduler.pendingDelayMs("recovery"))
+
+        // The session is not active, so the skip falls back to a load of the item as Current.
+        h.assertRetryCancelledBy { run { skipToNext(item(2), true) } }
+        assertEquals(3, h.api.calls("openDevice").size)
+        assertEquals(2L, h.api.calls("load").last { it.args[0] == 0 }.args[3])
+        assertTrue(h.api.calls("skipToNext").isEmpty())
+        assertTrue(h.lastSnapshot.isPlaying)
+        assertTrue(h.listener.log.isEmpty())
+    }
+
     @Test
     fun seekAndNextEditsDuringRetryWaitApplyToTheRetry() {
         val h = playing()
