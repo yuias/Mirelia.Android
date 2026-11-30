@@ -67,6 +67,21 @@ abstract class TrackDao {
     @Query("SELECT path, mtimeSec, sizeBytes FROM tracks")
     abstract suspend fun fileKeys(): List<FileKeyRow>
 
+    /**
+     * Paths of the rows whose text came from a legacy charset or contains U+FFFD, the ones a
+     * different charset hint can change.
+     */
+    @Query(
+        """
+        SELECT path FROM tracks
+        WHERE legacyEncoding IS NOT NULL
+           OR instr(title, char(65533)) > 0 OR instr(artist, char(65533)) > 0
+           OR instr(album, char(65533)) > 0 OR instr(albumArtist, char(65533)) > 0
+           OR instr(genre, char(65533)) > 0
+        """,
+    )
+    abstract suspend fun legacyPaths(): List<String>
+
     @Query("SELECT * FROM tracks ORDER BY title COLLATE NOCASE, id")
     abstract fun songs(): Flow<List<TrackEntity>>
 

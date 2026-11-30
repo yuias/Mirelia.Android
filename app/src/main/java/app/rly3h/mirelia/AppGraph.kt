@@ -5,6 +5,10 @@ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.preferencesDataStoreFile
 import androidx.room.Room
 import app.rly3h.mirelia.engine.OutputStatus
+import app.rly3h.mirelia.library.LibraryScanner
+import app.rly3h.mirelia.library.MediaStoreDiscovery
+import app.rly3h.mirelia.library.NativeTags
+import app.rly3h.mirelia.library.TagReader
 import app.rly3h.mirelia.library.db.MireliaDatabase
 import app.rly3h.mirelia.settings.SettingsStore
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -25,4 +29,13 @@ class AppGraph(private val context: Context) {
     }
 
     val trackDao by lazy { database.trackDao() }
+
+    internal val libraryScanner by lazy {
+        LibraryScanner(
+            MediaStoreDiscovery(context),
+            TagReader { path, hintTld -> NativeTags.read(path, hintTld) },
+            trackDao,
+            settingsStore,
+        )
+    }
 }

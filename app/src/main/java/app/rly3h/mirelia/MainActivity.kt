@@ -12,8 +12,14 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import app.rly3h.mirelia.playback.PlayerConnection
 import app.rly3h.mirelia.ui.slice.SliceScreen
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private lateinit var connection: PlayerConnection
@@ -22,6 +28,17 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         connection = PlayerConnection(applicationContext)
         enableEdgeToEdge()
+        val graph = (application as MireliaApplication).graph
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                launch { graph.libraryScanner.scanIfChanged() }
+                // The first value is the current hint; only later ones are changes.
+                launch {
+                    graph.settingsStore.charsetHint.distinctUntilChanged().drop(1)
+                        .collect { graph.libraryScanner.rereadLegacyRows() }
+                }
+            }
+        }
         setContent {
             val context = LocalContext.current
             val colors =
