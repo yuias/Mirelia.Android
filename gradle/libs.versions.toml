@@ -14,6 +14,8 @@ composeBom = "2026.09.00"
 material3 = "1.5.0"
 activity = "1.13.0"
 lifecycle = "2.11.1"
+# Newest stable; 1.3.0-alpha* is newer but not stable.
+# https://dl.google.com/android/maven2/androidx/navigation3/navigation3-ui/maven-metadata.xml
 navigation3 = "1.2.2"
 media3 = "1.11.1"
 # Newest stable (<release>2.8.5</release>); the same version applies to room-gradle-plugin.

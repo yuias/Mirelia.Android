@@ -4,19 +4,12 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material3.MaterialExpressiveTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.dynamicDarkColorScheme
-import androidx.compose.material3.dynamicLightColorScheme
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import app.rly3h.mirelia.playback.PlayerConnection
-import app.rly3h.mirelia.ui.slice.SliceScreen
+import app.rly3h.mirelia.ui.shell.AppShellRoute
+import app.rly3h.mirelia.ui.theme.MireliaTheme
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
@@ -40,14 +33,7 @@ class MainActivity : ComponentActivity() {
             }
         }
         setContent {
-            val context = LocalContext.current
-            val colors =
-                if (isSystemInDarkTheme()) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-            MaterialExpressiveTheme(colorScheme = colors) {
-                Surface(Modifier.fillMaxSize()) {
-                    SliceScreen(connection)
-                }
-            }
+            MireliaTheme { AppShellRoute(connection) }
         }
     }
 

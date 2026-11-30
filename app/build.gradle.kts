@@ -109,6 +109,8 @@ dependencies {
     implementation(libs.activity.compose)
     implementation(libs.lifecycle.runtime.compose)
     implementation(libs.lifecycle.viewmodel.compose)
+    implementation(libs.navigation3.runtime)
+    implementation(libs.navigation3.ui)
     implementation(libs.media3.common)
     implementation(libs.media3.session)
     implementation(libs.kotlinx.coroutines.android)

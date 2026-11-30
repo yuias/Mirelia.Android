@@ -26,6 +26,9 @@ import kotlinx.coroutines.flow.asStateFlow
 data class PlayerUiState(
     val hasMedia: Boolean = false,
     val title: String = "",
+    val artist: String = "",
+    /** The current item's media id, which is the file path; artwork is loaded from it. */
+    val mediaId: String? = null,
     val isPlaying: Boolean = false,
     val showPause: Boolean = false,
     val canNext: Boolean = false,
@@ -125,6 +128,8 @@ class PlayerConnection(private val context: Context) {
         _state.value = PlayerUiState(
             hasMedia = item != null,
             title = item?.mediaMetadata?.title?.toString().orEmpty(),
+            artist = item?.mediaMetadata?.artist?.toString().orEmpty(),
+            mediaId = item?.mediaId,
             isPlaying = player.isPlaying,
             showPause = !Util.shouldShowPlayButton(player),
             canNext = player.isCommandAvailable(Player.COMMAND_SEEK_TO_NEXT),
