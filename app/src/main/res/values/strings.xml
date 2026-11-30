@@ -1,4 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Mirelia</string>
+    <string name="allow_music_access">Allow music access</string>
+    <string name="no_music">No music found</string>
+    <string name="play">Play</string>
+    <string name="pause">Pause</string>
+    <string name="next">Next</string>
 </resources>

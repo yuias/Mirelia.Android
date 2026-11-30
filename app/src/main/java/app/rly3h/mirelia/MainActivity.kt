@@ -5,21 +5,22 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialExpressiveTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.stringResource
+import app.rly3h.mirelia.playback.PlayerConnection
+import app.rly3h.mirelia.ui.slice.SliceScreen
 
 class MainActivity : ComponentActivity() {
+    private lateinit var connection: PlayerConnection
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        connection = PlayerConnection(applicationContext)
         enableEdgeToEdge()
         setContent {
             val context = LocalContext.current
@@ -27,11 +28,19 @@ class MainActivity : ComponentActivity() {
                 if (isSystemInDarkTheme()) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
             MaterialExpressiveTheme(colorScheme = colors) {
                 Surface(Modifier.fillMaxSize()) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Text(stringResource(R.string.app_name))
-                    }
+                    SliceScreen(connection)
                 }
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        connection.connect()
+    }
+
+    override fun onStop() {
+        connection.release()
+        super.onStop()
     }
 }
