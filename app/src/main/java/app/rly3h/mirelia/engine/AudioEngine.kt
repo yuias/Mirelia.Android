@@ -51,6 +51,9 @@ class AudioEngine(
         fun onNextRejected(token: Long)
 
         fun onError(token: Long, code: Int)
+
+        /** The output changed: a stream was loaded or the device closed. Only posted on change. */
+        fun onOutput(status: OutputStatus) {}
     }
 
     private enum class Session {
@@ -97,6 +100,18 @@ class AudioEngine(
 
     /** The plan the open device was configured with; null while the device is closed. */
     private var applied: OutputPlan? = null
+
+    /** What the open stream turned out to be; [OutputStatus.NONE] while the device is closed. */
+    private var status = OutputStatus.NONE
+
+    /** The last status handed to the listener. */
+    private var postedStatus = OutputStatus.NONE
+
+    /** The volume the caller asked for, which a bit-perfect output does not apply. */
+    private var gain = 1f
+
+    /** The volume the engine itself has, which is 1.0 until the first `setVolume`. */
+    private var engineGain = 1f
     private var destroyed = false
 
     /**
@@ -134,7 +149,17 @@ class AudioEngine(
 
     fun stop() = onEngineThread { stopNow() }
 
-    fun setVolume(gain: Float) = onEngineThread { api.setVolume(gain) }
+    /**
+     * Any scaling would change bit-perfect samples, so the gain is only stored on that path;
+     * it applies as soon as the path is not bit-perfect.
+     */
+    fun setVolume(gain: Float) = onEngineThread {
+        this.gain = gain
+        if (status.path != OutputPath.BIT_PERFECT) {
+            api.setVolume(gain)
+            engineGain = gain
+        }
+    }
 
     fun release() = onEngineThread {
         destroyed = true
@@ -145,6 +170,7 @@ class AudioEngine(
         api.release()
         // `api.release` destroys the stream without a `closeDevice`, so nothing is open here.
         applied = null
+        status = OutputStatus.NONE
         routing.clear()
         session = Session.NONE
     }
@@ -301,6 +327,13 @@ class AudioEngine(
         if (rate > 0) knownRate = rate
         // A new item's rate was unknown before the load, so seek instead of using start_frame.
         if (!rateKnown && startMs > 0 && knownRate > 0) api.seek(startMs * knownRate / 1000)
+        // The stream opened inside the load, so this is the first moment its format is known.
+        val info = api.outputInfo()
+        status = OutputStatus(classify(applied, info), applied, info)
+        if (status.path != OutputPath.BIT_PERFECT && engineGain != gain) {
+            api.setVolume(gain)
+            engineGain = gain
+        }
         return 0
     }
 
@@ -369,6 +402,12 @@ class AudioEngine(
         if (output != 0) return output
         val opened = api.openDevice()
         if (opened != 0) return opened
+        // The render callback is built when the stream opens inside `load(Current)`, so the gain
+        // is exact from the first sample and no ramp from the old gain touches the samples.
+        if (target.mixer?.bitPerfect == true && engineGain != 1f) {
+            api.setVolume(1f)
+            engineGain = 1f
+        }
         applied = target
         return 0
     }
@@ -377,6 +416,7 @@ class AudioEngine(
     private fun closeDevice(playOutTail: Boolean) {
         api.closeDevice(playOutTail)
         applied = null
+        status = OutputStatus.NONE
     }
 
     /**
@@ -586,6 +626,12 @@ class AudioEngine(
             atElapsedRealtimeMs = clock(),
         )
         postToListener { listener.onSnapshot(snapshot) }
+        // A close and reopen inside one command ends here with only the new status.
+        if (status != postedStatus) {
+            val changed = status
+            postedStatus = changed
+            postToListener { listener.onOutput(changed) }
+        }
         val delay = nextWakeDelayMs(pos.state, positionMs, current?.let { durationMs(it, pos) } ?: -1)
         if (delay == null) scheduler.cancel(WAKE_KEY) else scheduler.postDelayed(WAKE_KEY, delay) { poll() }
     }

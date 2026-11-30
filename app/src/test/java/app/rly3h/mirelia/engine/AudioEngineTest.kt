@@ -38,6 +38,9 @@ class FakeEngineApi : EngineApi {
     var deviceOpen = false
         private set
 
+    /** What [outputInfo] reports while the device is open. */
+    var outputInfo: OutputInfo? = null
+
     /** Frame the next [renderCallback] publishes, set by a seek or a load. */
     private var pendingFrame: Long? = null
 
@@ -149,7 +152,7 @@ class FakeEngineApi : EngineApi {
 
     override fun outputInfo(): OutputInfo? {
         record("outputInfo")
-        return null
+        return outputInfo.takeIf { deviceOpen }
     }
 
     override fun listenForWake(listener: (() -> Unit)?) {
@@ -211,6 +214,9 @@ class RecordingListener : AudioEngine.Listener {
     val log = mutableListOf<String>()
     val snapshots = mutableListOf<PlaybackSnapshot>()
 
+    /** Every status posted by `onOutput`; kept out of [log] so that it stays empty in other tests. */
+    val outputs = mutableListOf<OutputStatus>()
+
     override fun onSnapshot(s: PlaybackSnapshot) {
         snapshots += s
     }
@@ -229,6 +235,10 @@ class RecordingListener : AudioEngine.Listener {
 
     override fun onError(token: Long, code: Int) {
         log += "error:$token:$code"
+    }
+
+    override fun onOutput(status: OutputStatus) {
+        outputs += status
     }
 }
 
