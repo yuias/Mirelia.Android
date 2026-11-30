@@ -1,0 +1,65 @@
+[versions]
+agp = "9.5.3"
+# Version of the Kotlin compiler plugins (Compose, serialization). AGP 9 builds Kotlin itself,
+# so there is no kotlin-android plugin entry.
+kotlin = "2.4.21"
+ksp = "2.3.14"
+# 2026.11.01 (Compose 1.13) requires compileSdk 37.1; the build uses android-37.0.
+composeBom = "2026.09.00"
+# Declared explicitly: the BOM above maps material3 to 1.4.0, which lacks the stable
+# Material 3 Expressive APIs. 1.5.0 needs Compose >= 1.12.0, which the BOM provides.
+material3 = "1.5.0"
+activity = "1.13.0"
+lifecycle = "2.11.1"
+navigation3 = "1.2.2"
+media3 = "1.11.1"
+room = "2.8.5"
+datastore = "1.3.0"
+serializationJson = "1.13.0"
+coroutines = "1.11.0"
+coil = "3.6.3"
+robolectric = "4.18.1"
+# Robolectric runtime jar for SDK 37 (the highest SDK Robolectric 4.18.1 supports).
+robolectricAndroidAll = "17-robolectric-16653203-i7"
+junit = "4.13.2"
+androidxTestCore = "1.7.0"
+# compose ui-test pulls espresso-core 3.5.0, whose Espresso.onIdle calls
+# InputManager.getInstance(), which no longer exists on SDK 37.
+espresso = "3.7.0"
+
+[libraries]
+compose-bom = { module = "androidx.compose:compose-bom", version.ref = "composeBom" }
+compose-material3 = { module = "androidx.compose.material3:material3", version.ref = "material3" }
+compose-ui = { module = "androidx.compose.ui:ui" }
+compose-ui-tooling-preview = { module = "androidx.compose.ui:ui-tooling-preview" }
+compose-ui-tooling = { module = "androidx.compose.ui:ui-tooling" }
+compose-ui-test-junit4 = { module = "androidx.compose.ui:ui-test-junit4" }
+compose-ui-test-manifest = { module = "androidx.compose.ui:ui-test-manifest" }
+activity-compose = { module = "androidx.activity:activity-compose", version.ref = "activity" }
+lifecycle-runtime-compose = { module = "androidx.lifecycle:lifecycle-runtime-compose", version.ref = "lifecycle" }
+lifecycle-viewmodel-compose = { module = "androidx.lifecycle:lifecycle-viewmodel-compose", version.ref = "lifecycle" }
+navigation3-runtime = { module = "androidx.navigation3:navigation3-runtime", version.ref = "navigation3" }
+navigation3-ui = { module = "androidx.navigation3:navigation3-ui", version.ref = "navigation3" }
+media3-session = { module = "androidx.media3:media3-session", version.ref = "media3" }
+media3-common = { module = "androidx.media3:media3-common", version.ref = "media3" }
+room-runtime = { module = "androidx.room:room-runtime", version.ref = "room" }
+room-ktx = { module = "androidx.room:room-ktx", version.ref = "room" }
+room-compiler = { module = "androidx.room:room-compiler", version.ref = "room" }
+datastore-preferences = { module = "androidx.datastore:datastore-preferences", version.ref = "datastore" }
+kotlinx-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "serializationJson" }
+kotlinx-coroutines-android = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android", version.ref = "coroutines" }
+kotlinx-coroutines-guava = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-guava", version.ref = "coroutines" }
+kotlinx-coroutines-test = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-test", version.ref = "coroutines" }
+coil-compose = { module = "io.coil-kt.coil3:coil-compose", version.ref = "coil" }
+robolectric = { module = "org.robolectric:robolectric", version.ref = "robolectric" }
+robolectric-android-all = { module = "org.robolectric:android-all-instrumented", version.ref = "robolectricAndroidAll" }
+junit = { module = "junit:junit", version.ref = "junit" }
+androidx-test-core = { module = "androidx.test:core", version.ref = "androidxTestCore" }
+espresso-core = { module = "androidx.test.espresso:espresso-core", version.ref = "espresso" }
+
+[plugins]
+android-application = { id = "com.android.application", version.ref = "agp" }
+kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
+kotlin-serialization = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref = "kotlin" }
+ksp = { id = "com.google.devtools.ksp", version.ref = "ksp" }
+room = { id = "androidx.room", version.ref = "room" }
