@@ -329,21 +329,4 @@ class AudioEngineReleaseTest {
         h.scheduler.advanceBy(1)
         assertEquals(listOf<Any?>(false), h.closes())
     }
-
-    @Test
-    fun deviceLostWhileActiveReleasesAtOnceAndPlayReopens() {
-        val h = playing()
-        h.api.pendingEvents += EngineEvent(EventKind.DEVICE_LOST, 1, 0, 1_000)
-        h.api.wakeListener!!.invoke()
-        h.scheduler.advanceBy(0)
-        assertEquals(listOf<Any?>(false), h.closes())
-        assertNull(h.scheduler.pendingDelayMs("release"))
-
-        val opensBefore = h.api.calls("openDevice").size
-        val loadsBefore = h.api.calls("load").size
-        h.run { play() }
-        assertEquals(opensBefore + 1, h.api.calls("openDevice").size)
-        assertEquals(loadsBefore + 1, h.api.calls("load").size)
-        assertEquals("play", h.api.calls.last { it.name in setOf("play", "load", "openDevice") }.name)
-    }
 }

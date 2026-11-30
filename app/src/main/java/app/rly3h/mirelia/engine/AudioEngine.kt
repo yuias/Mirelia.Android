@@ -93,6 +93,12 @@ class AudioEngine(
     private var deviceOpen = false
     private var destroyed = false
 
+    /**
+     * Whether the retry that [RECOVERY_KEY] has pending resumes playback. Only meaningful while
+     * that key is pending; every later command that touches the session cancels the retry.
+     */
+    private var recoveryResume = false
+
     init {
         onEngineThread { api.listenForWake { scheduler.post { if (!destroyed) poll() } } }
     }
@@ -126,6 +132,7 @@ class AudioEngine(
         destroyed = true
         scheduler.cancel(WAKE_KEY)
         scheduler.cancel(RELEASE_KEY)
+        scheduler.cancel(RECOVERY_KEY)
         api.listenForWake(null)
         api.release()
         session = Session.NONE
@@ -205,12 +212,19 @@ class AudioEngine(
                 scheduler.cancel(RELEASE_KEY)
                 applyPlayIntent(true, currentItem?.token ?: 0)
             }
+            // A play during a recovery's retry wait is the retry, with normal error reporting.
             Session.DRAINED, Session.RELEASED -> restartStored()
         }
         settle()
     }
 
+    /**
+     * This is also where a becoming-noisy pause plugs in: it reaches the engine as a
+     * plain `pause()`, and a pause that arrives while a device-loss recovery waits for its
+     * retry cancels the retry, so the recovery cannot resume what the user stopped.
+     */
     private fun pauseNow() {
+        scheduler.cancel(RECOVERY_KEY)
         // Upstream `pause()` overwrites Idle with Paused, which would hide a drain that no
         // poll has seen yet.
         reconcile(api.position())
@@ -236,6 +250,7 @@ class AudioEngine(
 
     private fun stopNow() {
         scheduler.cancel(RELEASE_KEY)
+        scheduler.cancel(RECOVERY_KEY)
         api.stop()
         // An explicit stop cuts the tail, also after a drain.
         if (deviceOpen) closeDevice(playOutTail = false)
@@ -261,8 +276,9 @@ class AudioEngine(
         val startFrame = if (rateKnown) startMs * knownRate / 1000 else 0L
         val result = api.load(SLOT_CURRENT, item.path, startFrame, item.token, session == Session.DRAINED)
         if (result != 0) return result
-        // The new load replaces any pending release.
+        // The new load replaces any pending release or recovery retry.
         scheduler.cancel(RELEASE_KEY)
+        scheduler.cancel(RECOVERY_KEY)
         if (!rateKnown) knownRate = 0
         currentItem = item
         supersededNext.clear()
@@ -327,18 +343,62 @@ class AudioEngine(
      */
     private fun restartStored() {
         val item = currentItem ?: return
+        scheduler.cancel(RECOVERY_KEY)
+        val result = reopenCurrent(item)
+        if (result != 0) return notifyError(item.token, result)
+        applyPlayIntent(true, item.token)
+    }
+
+    /**
+     * Opens the device if it is closed, loads [item] at the stored position (`start_frame`
+     * when the rate is known) and then the stored Next. Returns the first failing result, or 0.
+     * Shared by a resume and by device-loss recovery.
+     */
+    private fun reopenCurrent(item: EngineItem): Int {
         val opened = openDeviceIfClosed()
-        if (opened != 0) return notifyError(item.token, opened)
+        if (opened != 0) return opened
         val duration = item.durationMs
         val startMs = if (endReached || (duration > 0 && positionMs >= duration)) 0 else positionMs
         val result = loadCurrent(item, startMs)
         if (result != 0) {
-            // Do not leave a device open that this resume opened.
+            // Do not leave a device open that this call opened.
             if (session == Session.RELEASED) closeDevice(playOutTail = false)
-            return notifyError(item.token, result)
+            return result
         }
         nextItem?.let(::loadNext)
-        applyPlayIntent(true, item.token)
+        return 0
+    }
+
+    /**
+     * The device of an `ACTIVE` session died. Pauses so that the pump stops consuming audio,
+     * closes the dead stream, and reopens on the current route at the stored position. The
+     * session is `RELEASED` meanwhile, so seeks and Next edits only update stored state.
+     * One retry follows after [RECOVERY_RETRY_MS]; if that fails too the session stays
+     * paused and [ERR_DEVICE_LOST] is reported.
+     */
+    private fun recoverDevice(item: EngineItem) {
+        val resume = isPlaying
+        api.pause()
+        isPlaying = false
+        scheduler.cancel(RELEASE_KEY)
+        // `positionMs` was reconciled by the poll that saw the event. The session is still
+        // ACTIVE here, so the tail policy cuts; the backend only closes a dead stream anyway.
+        closeDevice(playOutTail = session == Session.DRAINED)
+        session = Session.RELEASED
+        recoveryResume = resume
+        reopenAfterLoss(item, retry = false)
+    }
+
+    private fun reopenAfterLoss(item: EngineItem, retry: Boolean) {
+        val result = reopenCurrent(item)
+        when {
+            result == 0 -> applyPlayIntent(recoveryResume, item.token)
+            !retry -> scheduler.postDelayed(RECOVERY_KEY, RECOVERY_RETRY_MS) {
+                currentItem?.let { reopenAfterLoss(it, retry = true) }
+            }
+            else -> notifyError(item.token, ERR_DEVICE_LOST)
+        }
+        settle()
     }
 
     /** After a load: Current keeps the engine's play state, so the intent is set explicitly. */
@@ -358,6 +418,7 @@ class AudioEngine(
      */
     private fun failCurrent(token: Long, code: Int) {
         scheduler.cancel(RELEASE_KEY)
+        scheduler.cancel(RECOVERY_KEY)
         api.stop()
         if (deviceOpen) closeDevice(playOutTail = session == Session.DRAINED)
         session = Session.NONE
@@ -383,13 +444,7 @@ class AudioEngine(
             it.kind == EventKind.DEVICE_LOST || it.kind == EventKind.DEVICE_CHANGED
         }
         if (deviceEvent != null && session == Session.ACTIVE) {
-            api.pause()
-            isPlaying = false
-            notifyError(currentItem?.token ?: deviceEvent.token, ERR_DEVICE_LOST)
-            // Release at once: the stream is dead, and resuming into it would only feed the
-            // pump, which discards audio while the position runs on in silence. A later
-            // play() reopens on the current route from the stored position.
-            return releaseNow()
+            return recoverDevice(currentItem ?: return settle())
         } else if (deviceEvent != null && session == Session.DRAINED) {
             // A drained session has nothing to lose; its stream is dead, so this close is immediate.
             return releaseNow()
@@ -488,6 +543,8 @@ class AudioEngine(
         const val IDLE_RELEASE_MS = 15_000L
         const val END_RELEASE_MS = 2_000L
         const val ERR_DEVICE_LOST = -3
+        const val RECOVERY_KEY = "recovery"
+        const val RECOVERY_RETRY_MS = 500L
 
         /** Mirrors `EngineConfig.decode_ahead_ms` of the native crate. */
         const val DECODE_AHEAD_MS = 2_000L

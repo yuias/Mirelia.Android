@@ -128,9 +128,10 @@ class EnginePlayer(
         override fun onError(token: Long, code: Int) {
             if (!isCurrent(token) || ended) return
             if (code == ERR_DEVICE_LOST) {
-                // The engine already paused itself and keeps the item and position for a
-                // resume. The track is not at fault, so nothing is counted or skipped. The
-                // output route disappearing is what "becoming noisy" reports.
+                // The engine's recovery (reopen and reload) failed and it stays paused, keeping
+                // the item and position for a resume. The track is not at fault, so nothing is
+                // counted or skipped. The output route disappearing is what "becoming noisy"
+                // reports.
                 setPosition(currentPositionMs(), false, clock())
                 playWhenReady = false
                 playWhenReadyReason = Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY

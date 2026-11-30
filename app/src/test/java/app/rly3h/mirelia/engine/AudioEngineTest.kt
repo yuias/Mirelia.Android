@@ -31,6 +31,9 @@ class FakeEngineApi : EngineApi {
     /** Result per load; 0 when null. */
     var loadResult: (slot: Int, path: String) -> Int = { _, _ -> 0 }
     var skipToNextResult = 0
+
+    /** Result of `openDevice`; the device opens only when it is 0. */
+    var openResult = 0
     var wakeListener: (() -> Unit)? = null
     var deviceOpen = false
         private set
@@ -67,8 +70,8 @@ class FakeEngineApi : EngineApi {
 
     override fun openDevice(): Int {
         record("openDevice")
-        deviceOpen = true
-        return 0
+        if (openResult == 0) deviceOpen = true
+        return openResult
     }
 
     override fun closeDevice(playOutTail: Boolean) {
@@ -725,18 +728,6 @@ class AudioEngineTest {
         h.run { setCurrent(item(2, durationMs = 20_000), 0, true) }
         assertEquals(20_300L, h.scheduler.pendingDelayMs("wake"))
         assertEquals(0L, h.lastSnapshot.positionMs)
-    }
-
-    @Test
-    fun deviceLostPausesAndReportsError() {
-        val h = playing()
-        h.api.pendingEvents += EngineEvent(EventKind.DEVICE_LOST, 1, 0, 1_000)
-        h.api.wakeListener!!.invoke()
-        h.scheduler.advanceBy(0)
-        assertEquals(1, h.api.calls("pause").size)
-        assertEquals(listOf("error:1:-3"), h.listener.log)
-        assertTrue(!h.lastSnapshot.isPlaying)
-        assertNull(h.scheduler.pendingDelayMs("wake"))
     }
 
     @Test

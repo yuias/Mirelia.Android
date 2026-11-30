@@ -262,7 +262,7 @@ class EnginePlayerTest {
     }
 
     @Test
-    fun deviceLossPausesWithoutCountingOrAdvancing() {
+    fun failedDeviceRecoveryPausesWithoutCountingOrAdvancing() {
         var loads = 0
         // Only the very first load fails, which leaves one failure on the count.
         api.loadResult = { slot, _ -> if (slot == 0 && ++loads == 1) -1 else 0 }
@@ -276,7 +276,10 @@ class EnginePlayerTest {
         assertEquals(1, player.currentMediaItemIndex)
         reasons.clear()
 
+        // The route is gone and stays gone: the reopen and its retry both fail.
+        api.openResult = -8
         wakeWith(EngineEvent(EventKind.DEVICE_LOST, lastToken(), 0, 0))
+        settle(500)
         assertEquals(2, currentLoads().size)
         assertEquals(1, player.currentMediaItemIndex)
         assertFalse(player.playWhenReady)
@@ -285,12 +288,23 @@ class EnginePlayerTest {
         assertEquals(listOf(Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY), reasons)
 
         // The device loss did not count: two more real failures are needed, not one.
+        api.openResult = 0
         wakeWith(EngineEvent(EventKind.ERROR, lastToken(), -1, 0))
         assertEquals(2, player.currentMediaItemIndex)
         assertNull(player.playerError)
         wakeWith(EngineEvent(EventKind.ERROR, lastToken(), -1, 0))
         assertNotNull(player.playerError)
         assertEquals(Player.STATE_IDLE, player.playbackState)
+    }
+
+    @Test
+    fun recoveredDeviceLossKeepsPlaying() {
+        startPlaying(count = 2)
+        wakeWith(EngineEvent(EventKind.DEVICE_LOST, lastToken(), 0, 0))
+        assertTrue(player.playWhenReady)
+        assertTrue(player.isPlaying)
+        assertEquals(0, player.currentMediaItemIndex)
+        assertNull(player.playerError)
     }
 
     @Test
