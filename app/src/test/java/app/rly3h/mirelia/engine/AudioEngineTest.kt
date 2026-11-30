@@ -233,11 +233,10 @@ class RecordingListener : AudioEngine.Listener {
 }
 
 /** An [AudioEngine] over the fakes. Call [run] after each engine call to execute it. */
-class EngineHarness {
-    val api = FakeEngineApi()
+class EngineHarness(val api: FakeEngineApi = FakeEngineApi(), routing: OutputRouting = OutputRouting.Default) {
     val scheduler = VirtualScheduler()
     val listener = RecordingListener()
-    val engine = AudioEngine(api, scheduler, { scheduler.nowMs }, Executor { it.run() }, listener)
+    val engine = AudioEngine(api, scheduler, { scheduler.nowMs }, Executor { it.run() }, listener, routing)
 
     init {
         run()

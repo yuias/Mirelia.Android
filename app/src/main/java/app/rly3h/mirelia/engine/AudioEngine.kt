@@ -29,6 +29,7 @@ class AudioEngine(
     private val clock: () -> Long,
     private val callbackExecutor: Executor,
     private val listener: Listener,
+    private val routing: OutputRouting = OutputRouting.Default,
 ) {
     /** Invoked on the callback executor. */
     interface Listener {
@@ -43,7 +44,10 @@ class AudioEngine(
         /** The current item finished and nothing was preloaded. */
         fun onCurrentEnded(token: Long)
 
-        /** Next was not preloaded; it can still be loaded as Current later. */
+        /**
+         * Next was not preloaded (the engine refused it, or it does not fit the applied mixer
+         * plan); it can still be loaded as Current later.
+         */
         fun onNextRejected(token: Long)
 
         fun onError(token: Long, code: Int)
@@ -90,7 +94,9 @@ class AudioEngine(
             if (field != value) frameAnchor.onPlayingChanged(value, clock())
             field = value
         }
-    private var deviceOpen = false
+
+    /** The plan the open device was configured with; null while the device is closed. */
+    private var applied: OutputPlan? = null
     private var destroyed = false
 
     /**
@@ -113,7 +119,9 @@ class AudioEngine(
      * Moves to [item], which the caller believes is the preloaded Next. When it still is, the
      * engine skips into it (upstream flushes the ring, so this is not gapless); otherwise (it
      * was rejected, a drain or release left it stored but not loaded, the skip failed, or the
-     * current item is about to end and upstream would ignore the skip) it is loaded as Current.
+     * current item is about to end and upstream would ignore the skip) it is loaded as Current,
+     * through the planned open. A Next the engine holds always fits the applied output plan, so
+     * a skip never needs a reopen.
      * [play] applies only to that fallback, because a skip keeps the engine's play state.
      */
     fun skipToNext(item: EngineItem, play: Boolean) = onEngineThread { skipToNextNow(item, play) }
@@ -135,6 +143,9 @@ class AudioEngine(
         scheduler.cancel(RECOVERY_KEY)
         api.listenForWake(null)
         api.release()
+        // `api.release` destroys the stream without a `closeDevice`, so nothing is open here.
+        applied = null
+        routing.clear()
         session = Session.NONE
     }
 
@@ -143,9 +154,7 @@ class AudioEngine(
     }
 
     private fun setCurrentNow(item: EngineItem, startMs: Long, play: Boolean) {
-        val opened = openDeviceIfClosed()
-        if (opened != 0) return failCurrent(item.token, opened)
-        val result = loadCurrent(item, startMs)
+        val result = openAndLoadCurrent(item, startMs)
         if (result != 0) return failCurrent(item.token, result)
         // The new engine session has no Next; the caller sets it again.
         nextItem = null
@@ -253,7 +262,7 @@ class AudioEngine(
         scheduler.cancel(RECOVERY_KEY)
         api.stop()
         // An explicit stop cuts the tail, also after a drain.
-        if (deviceOpen) closeDevice(playOutTail = false)
+        if (applied != null) closeDevice(playOutTail = false)
         session = Session.NONE
         currentItem = null
         nextItem = null
@@ -301,6 +310,14 @@ class AudioEngine(
     }
 
     private fun loadNext(item: EngineItem) {
+        // A Next that needs another mixer plan cannot be played without a reopen, which only a
+        // Current load may do; it is loaded as Current at its turn.
+        val plan = applied
+        if (plan?.mixer != null && !routing.fits(plan, item.path)) {
+            nextItem = null
+            postToListener { listener.onNextRejected(item.token) }
+            return
+        }
         // Next never drops a stream, so there is no tail to play out.
         val result = api.load(SLOT_NEXT, item.path, 0, item.token, false)
         if (result != 0) {
@@ -309,18 +326,57 @@ class AudioEngine(
         }
     }
 
-    /** Opens the device unless it is open. Returns the engine's result. */
-    private fun openDeviceIfClosed(): Int {
-        if (deviceOpen) return 0
-        val result = api.openDevice()
-        if (result == 0) deviceOpen = true
-        return result
+    /**
+     * Keeps the open device when it already has the plan that [item] needs, otherwise reopens
+     * it with that plan, then loads [item] as Current. A failed load on a stream this call
+     * opened with an integer format is retried once on a FLOAT stream: the stream opens inside
+     * `load(Current)`, and a refused format is reported there. Returns 0 or the failing result.
+     */
+    private fun openAndLoadCurrent(item: EngineItem, startMs: Long): Int {
+        val plan = routing.planFor(item.path)
+        val open = applied
+        val keep = open != null && (
+            plan == open ||
+                (plan.deviceId == open.deviceId && open.mixer != null && routing.fits(open, item.path))
+            )
+        if (!keep) {
+            val opened = reopenOutput(plan)
+            if (opened != 0) return opened
+        }
+        val result = loadCurrent(item, startMs)
+        val reopened = applied
+        // A kept stream was not opened by this load, so its failure is not the format's.
+        if (result == 0 || keep || reopened == null || reopened.format == PcmFormat.FLOAT) return result
+        val fallback = reopenOutput(OutputPlan(PcmFormat.FLOAT, reopened.deviceId, null))
+        if (fallback != 0) return fallback
+        return loadCurrent(item, startMs)
     }
 
-    /** Every close goes through here so that the device-open flag cannot go stale. */
+    /**
+     * Closes the device if it is open, applies [plan] (FLOAT without a mixer when the platform
+     * refuses the mixer), sets the output format and opens the device. Attributes must not
+     * change while our stream is open, because that disconnects it. On failure [applied] stays
+     * null and the device is closed. Returns 0 or the failing result.
+     */
+    private fun reopenOutput(plan: OutputPlan): Int {
+        if (applied != null) closeDevice(playOutTail = session == Session.DRAINED)
+        var target = plan
+        if (!routing.apply(target)) {
+            target = OutputPlan(PcmFormat.FLOAT, target.deviceId, null)
+            routing.apply(target)
+        }
+        val output = api.setOutput(target.format.aaudio, target.deviceId)
+        if (output != 0) return output
+        val opened = api.openDevice()
+        if (opened != 0) return opened
+        applied = target
+        return 0
+    }
+
+    /** Every close goes through here so that [applied] cannot go stale. */
     private fun closeDevice(playOutTail: Boolean) {
         api.closeDevice(playOutTail)
-        deviceOpen = false
+        applied = null
     }
 
     /**
@@ -350,19 +406,18 @@ class AudioEngine(
     }
 
     /**
-     * Opens the device if it is closed, loads [item] at the stored position (`start_frame`
-     * when the rate is known) and then the stored Next. Returns the first failing result, or 0.
-     * Shared by a resume and by device-loss recovery.
+     * Plans and opens the device (see [openAndLoadCurrent]), loads [item] at the stored
+     * position (`start_frame` when the rate is known) and then the stored Next. Returns the
+     * first failing result, or 0. Shared by a resume and by device-loss recovery, so both
+     * plan the output on the route of that moment.
      */
     private fun reopenCurrent(item: EngineItem): Int {
-        val opened = openDeviceIfClosed()
-        if (opened != 0) return opened
         val duration = item.durationMs
         val startMs = if (endReached || (duration > 0 && positionMs >= duration)) 0 else positionMs
-        val result = loadCurrent(item, startMs)
+        val result = openAndLoadCurrent(item, startMs)
         if (result != 0) {
             // Do not leave a device open that this call opened.
-            if (session == Session.RELEASED) closeDevice(playOutTail = false)
+            if (applied != null && session == Session.RELEASED) closeDevice(playOutTail = false)
             return result
         }
         nextItem?.let(::loadNext)
@@ -414,13 +469,14 @@ class AudioEngine(
 
     /**
      * A failed load leaves the engine as it was (upstream opens the decoder first); stop it.
-     * Upstream `stop()` leaves the stream running, so the device is closed as well.
+     * Upstream `stop()` leaves the stream running, so the device is closed as well. The caller
+     * has already tried the FLOAT fallback of [openAndLoadCurrent], where one applies.
      */
     private fun failCurrent(token: Long, code: Int) {
         scheduler.cancel(RELEASE_KEY)
         scheduler.cancel(RECOVERY_KEY)
         api.stop()
-        if (deviceOpen) closeDevice(playOutTail = session == Session.DRAINED)
+        if (applied != null) closeDevice(playOutTail = session == Session.DRAINED)
         session = Session.NONE
         currentItem = null
         nextItem = null
@@ -516,6 +572,9 @@ class AudioEngine(
      * Reconciles, publishes a snapshot and plans the next wake. Ends every state change.
      */
     private fun settle() {
+        // Whatever closed the device left the mixer attributes this routing set; the next open
+        // applies its plan again.
+        if (applied == null) routing.clear()
         val pos = api.position()
         reconcile(pos)
         val current = currentItem
