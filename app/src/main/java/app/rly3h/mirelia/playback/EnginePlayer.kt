@@ -29,8 +29,9 @@ import kotlin.random.Random
  * [engineFactory] builds (`SystemClock.elapsedRealtime` in production), because the engine's
  * snapshots carry `atElapsedRealtimeMs` and the position is extrapolated from it.
  *
- * Auto-advance is not gapless yet: the engine's Next slot is never used, and the next entry
- * is loaded as Current when the engine reports that the current one ended.
+ * Auto-advance is gapless: the entry [PlaybackQueue.autoAdvanceIndex] names is kept preloaded in
+ * the engine's Next slot. When the engine cannot preload it (it rejects it, or none was set in
+ * time), the entry is loaded as Current once the engine reports that the current one ended.
  */
 @OptIn(UnstableApi::class)
 class EnginePlayer(
@@ -57,9 +58,16 @@ class EnginePlayer(
     private var failures = 0
 
     // Engine tokens: a fresh one per load, so a reload of the same entry is told apart from
-    // the earlier load, and late callbacks of the earlier one are dropped.
+    // the earlier load, and late callbacks of the earlier one are dropped. The map holds only
+    // the current and the next token.
     private var lastToken = 0L
     private var currentToken = 0L
+
+    /** Token of the Next load the engine holds; 0 when none, or when the engine rejected it. */
+    private var nextToken = 0L
+
+    /** The entry last handed to `setNext`, also after a rejection so that it is not retried. */
+    private var preloadedUid = 0L
     private val tokenToUid = HashMap<Long, Long>()
 
     /** Latest engine snapshot of the current token; null until one arrives after a load. */
@@ -82,10 +90,33 @@ class EnginePlayer(
             invalidate()
         }
 
-        // Next is never preloaded, so there is nothing to advance into or to reject.
-        override fun onAdvanced(token: Long) {}
+        override fun onAdvanced(token: Long) {
+            // A user skip has promoted the preloaded entry already.
+            if (released || token == currentToken) return
+            if (token == nextToken) {
+                val index = queue.entries.indexOfFirst { it.uid == preloadedUid }
+                if (index >= 0) {
+                    promoteNext(index)
+                    syncNext()
+                    invalidate()
+                    return
+                }
+            }
+            // The engine advanced into a Next that an edit had replaced meanwhile (an older
+            // token), so audio and queue disagree. Treat it as the end of the current entry.
+            if (token > currentToken && currentToken != 0L && !ended) {
+                // With nothing to load, the engine would keep playing the replaced entry.
+                if (queue.autoAdvanceIndex() == null) engine.stop()
+                advanceOrEnd()
+                invalidate()
+            }
+        }
 
-        override fun onNextRejected(token: Long) {}
+        override fun onNextRejected(token: Long) {
+            if (token == 0L || token != nextToken) return
+            tokenToUid.remove(token)
+            nextToken = 0
+        }
 
         override fun onCurrentEnded(token: Long) {
             if (!isCurrent(token) || ended) return
@@ -257,6 +288,13 @@ class EnginePlayer(
         if (mediaItemIndex == queue.currentIndex && !ended) {
             setPosition(target, positionRuns, clock())
             if (prepared) engine.seekTo(target)
+        } else if (prepared && !ended && target == 0L && nextToken != 0L &&
+            queue.entries[mediaItemIndex].uid == preloadedUid
+        ) {
+            // The preloaded entry: the engine skips into it without a gap.
+            failures = 0
+            engine.skipToNext(promoteNext(mediaItemIndex), playWhenReady)
+            syncNext()
         } else {
             // Another entry, or the same one after it ended: a new load with a new token.
             queue.jumpTo(mediaItemIndex)
@@ -282,6 +320,7 @@ class EnginePlayer(
             setPosition(0, false, clock())
             if (prepared) load(0)
         }
+        syncNext()
         return Futures.immediateVoidFuture()
     }
 
@@ -318,6 +357,7 @@ class EnginePlayer(
                 else -> load(0)
             }
         }
+        syncNext()
         return Futures.immediateVoidFuture()
     }
 
@@ -327,11 +367,13 @@ class EnginePlayer(
         if (fromIndex !in 0 until to) return Futures.immediateVoidFuture()
         // The current entry moves with the queue, so the engine is untouched.
         queue.move(fromIndex, to, newIndex.coerceIn(0, size - (to - fromIndex)))
+        syncNext()
         return Futures.immediateVoidFuture()
     }
 
     override fun handleSetShuffleModeEnabled(shuffleModeEnabled: Boolean): ListenableFuture<*> {
         queue.shuffle = shuffleModeEnabled
+        syncNext()
         return Futures.immediateVoidFuture()
     }
 
@@ -341,6 +383,7 @@ class EnginePlayer(
             Player.REPEAT_MODE_ONE -> RepeatMode.ONE
             else -> RepeatMode.OFF
         }
+        syncNext()
         return Futures.immediateVoidFuture()
     }
 
@@ -371,13 +414,64 @@ class EnginePlayer(
         loadStartMs = startMs
         snapshot = null
         setPosition(startMs, false, clock())
-        val duration = durationOf(mediaItems.getValue(entry.uid)) ?: 0
-        engine.setCurrent(EngineItem(currentToken, entry.path, duration), startMs, playWhenReady)
+        engine.setCurrent(engineItem(currentToken, entry), startMs, playWhenReady)
+        // A new engine session has no Next.
+        syncNext()
+    }
+
+    private fun engineItem(token: Long, entry: QueueEntry) =
+        EngineItem(token, entry.path, durationOf(mediaItems.getValue(entry.uid)) ?: 0)
+
+    /**
+     * Keeps the engine's Next slot on the entry that plays when the current one ends. Called
+     * after every change of the current entry, the queue, shuffle or repeat. An entry that was
+     * handed over already, or that the engine rejected, is not sent again.
+     */
+    private fun syncNext() {
+        val wanted = queue.autoAdvanceIndex()
+            ?.takeIf { prepared && !ended && currentToken != 0L }
+            ?.let { queue.entries[it] }
+        if ((wanted?.uid ?: 0L) == preloadedUid) return
+        forgetNext()
+        if (wanted == null) {
+            engine.setNext(null)
+            return
+        }
+        preloadedUid = wanted.uid
+        nextToken = ++lastToken
+        tokenToUid[nextToken] = wanted.uid
+        engine.setNext(engineItem(nextToken, wanted))
+    }
+
+    /**
+     * Makes the preloaded entry at [index] the current one under its own token. The engine
+     * holds it as Current already (it advanced, or the caller asks it to skip).
+     */
+    private fun promoteNext(index: Int): EngineItem {
+        val entry = queue.entries[index]
+        queue.advanceTo(index)
+        tokenToUid.remove(currentToken)
+        currentToken = nextToken
+        nextToken = 0
+        preloadedUid = 0
+        failures = 0
+        loadStartMs = 0
+        snapshot = null
+        setPosition(0, false, clock())
+        return engineItem(currentToken, entry)
+    }
+
+    /** Forgets the Next the engine holds, because the engine dropped it or it is replaced. */
+    private fun forgetNext() {
+        tokenToUid.remove(nextToken)
+        nextToken = 0
+        preloadedUid = 0
     }
 
     private fun dropCurrentToken() {
         tokenToUid.remove(currentToken)
         currentToken = 0
+        forgetNext()
     }
 
     private fun isCurrent(token: Long) =

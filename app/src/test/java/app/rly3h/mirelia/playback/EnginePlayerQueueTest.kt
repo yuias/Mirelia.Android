@@ -107,15 +107,18 @@ class EnginePlayerQueueTest {
         assertEquals(C.INDEX_UNSET, player.previousMediaItemIndex)
         assertEquals(walk[1], player.nextMediaItemIndex)
 
-        // User "next" follows the shuffled order, one load per step, without touching the order.
+        // User "next" follows the shuffled order without touching it. Each step moves into the
+        // entry preloaded as Next, so the engine skips instead of loading a new Current.
         val loadsBefore = currentLoads().size
+        val skipsBefore = api.calls("skipToNext").size
         walk.drop(1).forEach { expected ->
+            assertEquals("/music/${expected + 1}.flac", api.calls("load").last().args[1])
             player.seekToNextMediaItem()
             settle()
             assertEquals(expected, player.currentMediaItemIndex)
-            assertEquals("/music/${expected + 1}.flac", lastLoadedPath())
         }
-        assertEquals(loadsBefore + 5, currentLoads().size)
+        assertEquals(loadsBefore, currentLoads().size)
+        assertEquals(skipsBefore + 5, api.calls("skipToNext").size)
         assertEquals(walk, shuffledWalk())
         assertFalse(player.hasNextMediaItem())
         assertFalse(player.isCommandAvailable(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM))
@@ -362,6 +365,7 @@ class EnginePlayerQueueTest {
     fun addItemsAppearInTimeline() {
         startPlaying(count = 3, startIndex = 1)
         val loads = api.calls("load").size
+        val currentLoadsBefore = currentLoads().size
 
         player.addMediaItems(1, listOf(track(8), track(9)))
         settle()
@@ -385,7 +389,8 @@ class EnginePlayerQueueTest {
         assertEquals(6, order.size)
         assertEquals("/music/2.flac", order.first())
         assertEquals(1, order.count { it == "/music/7.flac" })
-        assertEquals(loads, api.calls("load").size)
+        // Only Next loads follow the new order; the current entry is not reloaded.
+        assertEquals(currentLoadsBefore, currentLoads().size)
     }
 
     @Test

@@ -34,7 +34,10 @@ class AudioEngine(
     interface Listener {
         fun onSnapshot(s: PlaybackSnapshot)
 
-        /** The engine auto-advanced into the preloaded Next item. */
+        /**
+         * The engine moved into a Next item: by itself, or because of [skipToNext]. Also fires
+         * for a Next that was replaced or cleared while the engine was already taking it.
+         */
         fun onAdvanced(token: Long)
 
         /** The current item finished and nothing was preloaded. */
@@ -66,6 +69,14 @@ class AudioEngine(
     private var currentItem: EngineItem? = null
     private var nextItem: EngineItem? = null
 
+    /**
+     * Next items that [setNext] replaced or cleared in this session. Upstream's worker takes
+     * Next at the end of the decode, but publishes its token up to `decode_ahead_ms` later, so
+     * an edit in that window leaves the engine playing an item that is no longer the Next.
+     * Cleared by every new Current load and every advance.
+     */
+    private val supersededNext = mutableListOf<EngineItem>()
+
     /** Source rate of [currentItem], 0 until a load of it succeeded. */
     private var knownRate = 0
     private var positionMs = 0L
@@ -91,6 +102,15 @@ class AudioEngine(
 
     /** Null clears Next. */
     fun setNext(item: EngineItem?) = onEngineThread { setNextNow(item) }
+
+    /**
+     * Moves to [item], which the caller believes is the preloaded Next. When it still is, the
+     * engine skips into it (upstream flushes the ring, so this is not gapless); otherwise (it
+     * was rejected, a drain or release left it stored but not loaded, the skip failed, or the
+     * current item is about to end and upstream would ignore the skip) it is loaded as Current.
+     * [play] applies only to that fallback, because a skip keeps the engine's play state.
+     */
+    fun skipToNext(item: EngineItem, play: Boolean) = onEngineThread { skipToNextNow(item, play) }
 
     fun play() = onEngineThread { playNow() }
 
@@ -133,13 +153,48 @@ class AudioEngine(
         if (session != Session.ACTIVE) {
             // A drained session must not load Next (upstream plays it and then sticks at the
             // end); `playNow` loads it after re-loading Current.
+            supersede()
             nextItem = item
             return settle()
         }
         if (nextItem != null) api.clear(SLOT_NEXT)
+        supersede()
         nextItem = item
         if (item != null) loadNext(item)
         settle()
+    }
+
+    private fun skipToNextNow(item: EngineItem, play: Boolean) {
+        // The engine may have advanced into the Next item, or drained, without a poll seeing it.
+        reconcile(api.position())
+        if (currentItem?.token == item.token && session == Session.ACTIVE) return settle()
+        val next = nextItem
+        if (session != Session.ACTIVE || next?.token != item.token || !skipCanWork() ||
+            api.skipToNext() != 0
+        ) {
+            return setCurrentNow(item, 0, play)
+        }
+        currentItem = next
+        nextItem = null
+        supersededNext.clear()
+        // The published rate may still be the previous track's; a later load reads it again.
+        knownRate = 0
+        positionMs = 0
+        endReached = false
+        frameAnchor.set(0, isPlaying, clock())
+        postToListener { listener.onAdvanced(next.token) }
+        settle()
+    }
+
+    /**
+     * Upstream ignores a skip once the worker has taken Next, which happens `DECODE_AHEAD_MS`
+     * before the end of the current item. Without a known remaining time the skip is not
+     * trusted either.
+     */
+    private fun skipCanWork(): Boolean {
+        val current = currentItem ?: return false
+        val duration = durationMs(current, api.position())
+        return duration > 0 && duration - positionMs > DECODE_AHEAD_MS + SKIP_MARGIN_MS
     }
 
     private fun playNow() {
@@ -187,6 +242,7 @@ class AudioEngine(
         session = Session.NONE
         currentItem = null
         nextItem = null
+        supersededNext.clear()
         knownRate = 0
         positionMs = 0
         endReached = false
@@ -209,6 +265,7 @@ class AudioEngine(
         scheduler.cancel(RELEASE_KEY)
         if (!rateKnown) knownRate = 0
         currentItem = item
+        supersededNext.clear()
         session = Session.ACTIVE
         positionMs = startMs
         endReached = false
@@ -220,6 +277,11 @@ class AudioEngine(
         // A new item's rate was unknown before the load, so seek instead of using start_frame.
         if (!rateKnown && startMs > 0 && knownRate > 0) api.seek(startMs * knownRate / 1000)
         return 0
+    }
+
+    /** Records the Next item that is about to be replaced or cleared. */
+    private fun supersede() {
+        nextItem?.let { supersededNext += it }
     }
 
     private fun loadNext(item: EngineItem) {
@@ -301,6 +363,7 @@ class AudioEngine(
         session = Session.NONE
         currentItem = null
         nextItem = null
+        supersededNext.clear()
         knownRate = 0
         positionMs = 0
         endReached = false
@@ -341,17 +404,26 @@ class AudioEngine(
     private fun reconcile(pos: EnginePosition) {
         val next = nextItem
         // Any state: a short Next can drain completely between two polls.
-        if (next != null && pos.token == next.token) {
-            currentItem = next
-            nextItem = null
+        val advancedInto = when {
+            next != null && pos.token == next.token -> next.also { nextItem = null }
+            pos.token != 0L && pos.token != currentItem?.token ->
+                supersededNext.firstOrNull { it.token == pos.token }
+            else -> null
+        }
+        if (advancedInto != null) {
+            currentItem = advancedInto
+            supersededNext.clear()
             positionMs = 0
             if (pos.sampleRate > 0) knownRate = pos.sampleRate
             // The advance happened somewhere since the last reading.
             frameAnchor.set(0, isPlaying, clock(), playedMs = clock() - lastReadMs)
-            postToListener { listener.onAdvanced(next.token) }
+            postToListener { listener.onAdvanced(advancedInto.token) }
         }
         lastReadMs = clock()
         val current = currentItem ?: return
+        // The tag updates the token and the rate together, so this is the current item's rate
+        // (a skip leaves it unknown until the engine publishes it).
+        if (pos.token == current.token && pos.sampleRate > 0) knownRate = pos.sampleRate
         if (pos.state == EngineState.IDLE && session == Session.ACTIVE && isPlaying) {
             session = Session.DRAINED
             endReached = true
@@ -416,6 +488,12 @@ class AudioEngine(
         const val IDLE_RELEASE_MS = 15_000L
         const val END_RELEASE_MS = 2_000L
         const val ERR_DEVICE_LOST = -3
+
+        /** Mirrors `EngineConfig.decode_ahead_ms` of the native crate. */
+        const val DECODE_AHEAD_MS = 2_000L
+
+        /** Slack for a position that is up to one poll old. */
+        const val SKIP_MARGIN_MS = 500L
     }
 }
 

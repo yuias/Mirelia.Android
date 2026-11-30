@@ -2,6 +2,7 @@ package app.rly3h.mirelia.engine
 
 import java.util.concurrent.Executor
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -29,6 +30,7 @@ class FakeEngineApi : EngineApi {
 
     /** Result per load; 0 when null. */
     var loadResult: (slot: Int, path: String) -> Int = { _, _ -> 0 }
+    var skipToNextResult = 0
     var wakeListener: (() -> Unit)? = null
     var deviceOpen = false
         private set
@@ -117,7 +119,7 @@ class FakeEngineApi : EngineApi {
 
     override fun skipToNext(): Int {
         record("skipToNext")
-        return 0
+        return skipToNextResult
     }
 
     override fun setVolume(gain: Float): Int {
@@ -528,6 +530,181 @@ class AudioEngineTest {
         // No Next is kept: the same token showing up later is not an advance.
         h.report(EngineState.PLAYING, 2)
         assertEquals(listOf("nextRejected:2"), h.listener.log)
+    }
+
+    @Test
+    fun skipToNextSkipsIntoPreloadedNextAndReportsAdvance() {
+        val h = playing(token = 1)
+        h.run { setNext(item(2)) }
+        h.api.calls.clear()
+        h.run { skipToNext(item(2), true) }
+
+        assertEquals(1, h.api.calls("skipToNext").size)
+        assertTrue(h.api.calls("load").isEmpty())
+        assertEquals(listOf("advanced:2"), h.listener.log)
+        assertEquals(2L, h.lastSnapshot.token)
+        assertEquals(0L, h.lastSnapshot.positionMs)
+        assertTrue(h.lastSnapshot.isPlaying)
+
+        // The engine reaching the item later is not a second advance.
+        h.report(EngineState.PLAYING, 2)
+        assertEquals(listOf("advanced:2"), h.listener.log)
+        // Next is consumed: a new one loads normally.
+        h.api.calls.clear()
+        h.run { setNext(item(3)) }
+        assertEquals(1, h.api.calls("load").count { it.args[0] == 1 })
+        assertTrue(h.api.calls("clear").isEmpty())
+    }
+
+    @Test
+    fun skipToNextAfterUnseenAdvanceOnlyReportsTheAdvance() {
+        val h = playing(token = 1)
+        h.run { setNext(item(2)) }
+        h.api.script(h.api.position.copy(state = EngineState.PLAYING, token = 2))
+        h.api.calls.clear()
+        h.run { skipToNext(item(2), true) }
+
+        assertEquals(listOf("advanced:2"), h.listener.log)
+        assertTrue(h.api.calls("skipToNext").isEmpty())
+        assertTrue(h.api.calls("load").isEmpty())
+    }
+
+    @Test
+    fun skipToNextLoadsCurrentWhenNextWasRejected() {
+        val h = playing(token = 1)
+        h.api.loadResult = { slot, _ -> if (slot == 1) -2 else 0 }
+        h.run { setNext(item(2)) }
+        h.api.loadResult = { _, _ -> 0 }
+        h.api.calls.clear()
+        h.run { skipToNext(item(2), true) }
+
+        assertTrue(h.api.calls("skipToNext").isEmpty())
+        assertEquals(listOf(listOf<Any?>(0, "/music/2.flac", 0L, 2L, false)), h.api.calls("load").map { it.args })
+        assertEquals(2L, h.lastSnapshot.token)
+        assertTrue(h.lastSnapshot.isPlaying)
+    }
+
+    @Test
+    fun skipToNextWithEnoughTimeLeftSkips() {
+        val h = playing(token = 1, durationMs = 20_000)
+        h.run { setNext(item(2)) }
+        h.scheduler.advanceBy(17_000)
+        h.report(EngineState.PLAYING, 1, frame = 48_000 * 17, sampleRate = 48_000)
+        h.api.calls.clear()
+        h.run { skipToNext(item(2), true) }
+
+        assertEquals(1, h.api.calls("skipToNext").size)
+        assertTrue(h.api.calls("load").isEmpty())
+    }
+
+    @Test
+    fun skipToNextInsideDecodeAheadWindowLoadsCurrent() {
+        // Upstream ignores a skip once its worker has taken Next, so the old track would play on.
+        val h = playing(token = 1, durationMs = 20_000)
+        h.run { setNext(item(2)) }
+        h.scheduler.advanceBy(18_000)
+        h.report(EngineState.PLAYING, 1, frame = 48_000 * 18, sampleRate = 48_000)
+        h.api.calls.clear()
+        h.run { skipToNext(item(2), true) }
+
+        assertTrue(h.api.calls("skipToNext").isEmpty())
+        assertEquals(listOf(2L), h.api.calls("load").filter { it.args[0] == 0 }.map { it.args[3] })
+        assertEquals(2L, h.lastSnapshot.token)
+    }
+
+    @Test
+    fun skipToNextWithUnknownDurationLoadsCurrent() {
+        val h = playing(token = 1, durationMs = 0)
+        h.run { setNext(item(2, durationMs = 0)) }
+        h.api.calls.clear()
+        h.run { skipToNext(item(2, durationMs = 0), true) }
+
+        assertTrue(h.api.calls("skipToNext").isEmpty())
+        assertEquals(listOf(2L), h.api.calls("load").filter { it.args[0] == 0 }.map { it.args[3] })
+    }
+
+    @Test
+    fun advanceIntoReplacedNextIsReported() {
+        val h = playing(token = 1)
+        h.run { setNext(item(2)) }
+        h.run { setNext(item(3)) }
+        // The worker had taken item 2 before the replacement; its token is published late.
+        h.report(EngineState.PLAYING, 2, frame = 4_800)
+
+        assertEquals(listOf("advanced:2"), h.listener.log)
+        assertEquals(2L, h.lastSnapshot.token)
+        // Item 3 stays the Next and still advances normally.
+        h.report(EngineState.PLAYING, 3)
+        assertEquals(listOf("advanced:2", "advanced:3"), h.listener.log)
+    }
+
+    @Test
+    fun advanceIntoClearedNextIsReported() {
+        val h = playing(token = 1)
+        h.run { setNext(item(2)) }
+        h.run { setNext(null) }
+        h.report(EngineState.PLAYING, 2, frame = 4_800)
+
+        assertEquals(listOf("advanced:2"), h.listener.log)
+        assertEquals(2L, h.lastSnapshot.token)
+    }
+
+    @Test
+    fun newCurrentLoadForgetsReplacedNext() {
+        val h = playing(token = 1)
+        h.run { setNext(item(2)) }
+        h.run { setNext(item(3)) }
+        h.run { setCurrent(item(4), 0, true) }
+        h.report(EngineState.PLAYING, 2)
+        assertTrue(h.listener.log.isEmpty())
+    }
+
+    @Test
+    fun rateIsRelearnedAfterSkipSoReleasedPlayResumesWithStartFrame() {
+        val h = playing(token = 1)
+        h.run { setNext(item(2)) }
+        h.run { skipToNext(item(2), true) }
+        h.scheduler.advanceBy(10_000)
+        h.report(EngineState.PLAYING, 2, frame = 44_100L * 10, sampleRate = 44_100)
+        h.run { pause() }
+        h.scheduler.advanceBy(15_000)
+        assertTrue(h.api.calls("closeDevice").isNotEmpty())
+        h.api.calls.clear()
+        h.run { play() }
+
+        val load = h.api.calls("load").single { it.args[0] == 0 }
+        assertEquals(44_100L * 10, load.args[2])
+        assertTrue(h.api.calls("seek").isEmpty())
+    }
+
+    @Test
+    fun skipToNextLoadsCurrentWhenSkipFails() {
+        val h = playing(token = 1)
+        h.run { setNext(item(2)) }
+        h.api.skipToNextResult = -1
+        h.api.calls.clear()
+        h.run { skipToNext(item(2), true) }
+
+        assertEquals(1, h.api.calls("skipToNext").size)
+        assertEquals(listOf(2L), h.api.calls("load").filter { it.args[0] == 0 }.map { it.args[3] })
+        assertEquals(2L, h.lastSnapshot.token)
+    }
+
+    @Test
+    fun skipToNextOnReleasedSessionLoadsCurrentWithGivenPlayIntent() {
+        val h = playing(token = 1)
+        h.run { pause() }
+        h.run { setNext(item(2)) }
+        h.scheduler.advanceBy(15_000)
+        assertTrue(h.api.calls("closeDevice").isNotEmpty())
+        h.api.calls.clear()
+        h.run { skipToNext(item(2), false) }
+
+        assertTrue(h.api.calls("skipToNext").isEmpty())
+        assertEquals(listOf(2L), h.api.calls("load").filter { it.args[0] == 0 }.map { it.args[3] })
+        assertEquals(2L, h.lastSnapshot.token)
+        assertFalse(h.lastSnapshot.isPlaying)
+        assertTrue(h.api.calls("play").isEmpty())
     }
 
     @Test

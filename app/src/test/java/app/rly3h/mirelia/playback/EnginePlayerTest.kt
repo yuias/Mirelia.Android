@@ -141,18 +141,21 @@ class EnginePlayerTest {
         player.seekToNextMediaItem()
         settle()
 
+        // The following item was preloaded as Next, so the engine skips into it.
         assertEquals(1, player.currentMediaItemIndex)
-        assertEquals("/music/2.flac", currentLoads().last().args[1])
-        assertNotEquals(first, lastToken())
+        assertEquals(1, api.calls("skipToNext").size)
+        assertEquals("/music/2.flac", api.calls("load").last().args[1])
+        assertNotEquals(first, api.calls("load").last().args[3])
+        assertEquals(1, currentLoads().size)
         assertTrue(player.isPlaying)
-        assertPlayedAfterLastLoad()
 
         // The last item has no next.
         assertFalse(player.hasNextMediaItem())
         assertFalse(player.isCommandAvailable(Player.COMMAND_SEEK_TO_NEXT))
         player.seekToNextMediaItem()
         settle()
-        assertEquals(2, currentLoads().size)
+        assertEquals(1, api.calls("skipToNext").size)
+        assertEquals(1, currentLoads().size)
     }
 
     @Test
