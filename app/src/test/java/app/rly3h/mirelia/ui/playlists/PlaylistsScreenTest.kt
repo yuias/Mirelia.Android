@@ -4,6 +4,9 @@ import android.content.Context
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasSetTextAction
@@ -13,6 +16,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.text.TextRange
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import app.rly3h.mirelia.MireliaApplication
@@ -218,6 +222,29 @@ class PlaylistsScreenTest {
         click("Study")
 
         assertEquals(listOf(9L), picked)
+    }
+
+    @Test
+    fun renameDialogPutsTheCursorAfterTheName() {
+        val id = runBlocking { repository.create("Old name") }
+        val viewModel = PlaylistDetailViewModel(id, repository)
+        compose.setContent {
+            val state by viewModel.state.collectAsState()
+            MireliaTheme {
+                PlaylistDetailScreen(
+                    PlaylistDetail(id),
+                    state,
+                    PlaylistDetailActions({ _, _, _ -> }, {}, viewModel::rename, {}, {}, { _, _ -> }),
+                )
+            }
+        }
+        waitForText("Old name")
+
+        openMenu(-1)
+        click(string(R.string.rename_action))
+
+        compose.onNode(hasSetTextAction())
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.TextSelectionRange, TextRange("Old name".length)))
     }
 
     @Test
