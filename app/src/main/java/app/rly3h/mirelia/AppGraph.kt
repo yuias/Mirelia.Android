@@ -12,9 +12,13 @@ import app.rly3h.mirelia.library.MediaStoreDiscovery
 import app.rly3h.mirelia.library.NativeTags
 import app.rly3h.mirelia.library.TagReader
 import app.rly3h.mirelia.library.db.MireliaDatabase
+import app.rly3h.mirelia.playlist.LegacyDecoder
+import app.rly3h.mirelia.playlist.M3uSources
 import app.rly3h.mirelia.playlist.PlaylistRepository
+import app.rly3h.mirelia.playlist.SafDocumentAccess
 import app.rly3h.mirelia.settings.SettingsStore
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 
 /** Manual dependency graph; each dependency is a lazy singleton created on first use. */
 class AppGraph(private val context: Context) {
@@ -36,6 +40,18 @@ class AppGraph(private val context: Context) {
     val libraryRepository by lazy { LibraryRepository(trackDao) }
 
     val playlistRepository by lazy { PlaylistRepository(database.playlistDao()) }
+
+    val m3uSources by lazy {
+        M3uSources(
+            SafDocumentAccess(context),
+            LegacyDecoder { bytes, hintTld -> NativeTags.decodeLegacy(bytes, hintTld) },
+            database.m3uSourceDao(),
+            trackDao,
+            playlistRepository,
+            remaps = { settingsStore.remaps.first() },
+            hintTld = { settingsStore.charsetHint.first().resolveTld() },
+        )
+    }
 
     /** Reads embedded artwork through the native library, which loads on the first read. */
     val artworkSource = ArtworkSource { path -> NativeTags.readArtwork(path) }
