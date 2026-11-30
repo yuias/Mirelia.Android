@@ -5,6 +5,7 @@ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.preferencesDataStoreFile
 import androidx.room.Room
 import app.rly3h.mirelia.engine.OutputStatus
+import app.rly3h.mirelia.library.ArtworkSource
 import app.rly3h.mirelia.library.LibraryRepository
 import app.rly3h.mirelia.library.LibraryScanner
 import app.rly3h.mirelia.library.MediaStoreDiscovery
@@ -32,6 +33,9 @@ class AppGraph(private val context: Context) {
     val trackDao by lazy { database.trackDao() }
 
     val libraryRepository by lazy { LibraryRepository(trackDao) }
+
+    /** Reads embedded artwork through the native library, which loads on the first read. */
+    val artworkSource = ArtworkSource { path -> NativeTags.readArtwork(path) }
 
     internal val libraryScanner by lazy {
         LibraryScanner(

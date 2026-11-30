@@ -48,7 +48,9 @@ class PlaybackService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
-        val outputStatus = (application as MireliaApplication).graph.outputStatus
+        val graph = (application as MireliaApplication).graph
+        val outputStatus = graph.outputStatus
+        val notificationArtwork = NotificationArtwork(graph.artworkSource)
         val routes = AndroidAudioRouteSource(getSystemService(AudioManager::class.java))
         routeSource = routes
         val player = EnginePlayer(
@@ -75,8 +77,9 @@ class PlaybackService : MediaSessionService() {
             },
             clock = SystemClock::elapsedRealtime,
             focus = AudioFocusController(this, mainLooper),
+            artwork = { path -> scope.future { notificationArtwork.load(path) } },
         )
-        val resolver = RoomTrackResolver((application as MireliaApplication).graph.trackDao)
+        val resolver = RoomTrackResolver(graph.trackDao)
         val sessionActivity = PendingIntent.getActivity(
             this,
             0,

@@ -1,9 +1,11 @@
 package app.rly3h.mirelia.playback
 
+import android.os.Handler
 import android.os.Looper
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.SimpleBasePlayer
@@ -15,6 +17,7 @@ import app.rly3h.mirelia.engine.EngineItem
 import app.rly3h.mirelia.engine.OutputPath
 import app.rly3h.mirelia.engine.OutputStatus
 import app.rly3h.mirelia.engine.PlaybackSnapshot
+import com.google.common.util.concurrent.FutureCallback
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import kotlin.random.Random
@@ -39,6 +42,10 @@ import kotlin.random.Random
  * paused. [AudioFocusPolicy] decides what each focus change does; the pauses it did not cause
  * (the user's, becoming noisy, device lost) are passed to it so that a later gain does not
  * resume them. Without a [focus], none of this happens.
+ *
+ * With an [artwork] loader, the current item's metadata carries the loaded picture as
+ * `artworkData`; other items never do, so the queue sent to controllers stays small. The load
+ * starts when the current item changes and the state is refreshed when it completes.
  */
 @OptIn(UnstableApi::class)
 class EnginePlayer(
@@ -47,11 +54,18 @@ class EnginePlayer(
     random: Random = Random.Default,
     looper: Looper = Looper.getMainLooper(),
     private val focus: AudioFocus? = null,
+    private val artwork: ((path: String) -> ListenableFuture<ByteArray?>)? = null,
 ) : SimpleBasePlayer(looper) {
     private val queue = PlaybackQueue(random)
 
     /** The `MediaItem` of every queue entry, by uid. */
     private var mediaItems = emptyMap<Long, MediaItem>()
+
+    // Artwork of the current entry. A load belongs to one uid; a result for another is dropped.
+    private val loopHandler = Handler(looper)
+    private var artworkUid: Long? = null
+    private var artworkData: ByteArray? = null
+    private var artworkLoad: ListenableFuture<ByteArray?>? = null
 
     private var prepared = false
     private var playWhenReady = false
@@ -198,11 +212,13 @@ class EnginePlayer(
 
     override fun getState(): State {
         val entries = queue.entries
+        val currentUid = queue.current?.uid
+        if (currentUid != artworkUid) startArtworkLoad(currentUid)
         val playlist = entries.map { entry ->
             val item = mediaItems.getValue(entry.uid)
             MediaItemData.Builder(entry.uid)
                 .setMediaItem(item)
-                .setMediaMetadata(item.mediaMetadata)
+                .setMediaMetadata(metadataOf(entry.uid, item))
                 .setIsSeekable(true)
                 .apply { durationOf(item)?.let { setDurationUs(it * 1000) } }
                 .build()
@@ -261,7 +277,7 @@ class EnginePlayer(
             .setPlaylist(
                 ShuffledTimeline(playlistTimeline, queue.shuffleOrder()),
                 Tracks.EMPTY,
-                currentItem?.mediaMetadata,
+                currentUid?.let { metadataOf(it, currentItem!!) },
             )
             .setRepeatMode(
                 when (queue.repeat) {
@@ -503,6 +519,8 @@ class EnginePlayer(
 
     override fun handleRelease(): ListenableFuture<*> {
         released = true
+        artworkLoad?.cancel(true)
+        artworkLoad = null
         focus?.setListener(null)
         focus?.abandon()
         engine.release()
@@ -603,6 +621,36 @@ class EnginePlayer(
         if (positionRuns) positionMs + (clock() - positionAtMs).coerceAtLeast(0) else positionMs
 
     private fun durationOf(item: MediaItem): Long? = item.mediaMetadata.durationMs?.takeIf { it > 0 }
+
+    private fun metadataOf(uid: Long, item: MediaItem): MediaMetadata {
+        val data = artworkData?.takeIf { uid == artworkUid } ?: return item.mediaMetadata
+        return item.mediaMetadata.buildUpon().setArtworkData(data, MediaMetadata.PICTURE_TYPE_FRONT_COVER).build()
+    }
+
+    /** Called from [getState], the one place every change of the current entry passes through. */
+    private fun startArtworkLoad(uid: Long?) {
+        artworkLoad?.cancel(true)
+        artworkLoad = null
+        artworkUid = uid
+        artworkData = null
+        if (artwork == null || uid == null || released) return
+        val future = artwork.invoke(mediaItems.getValue(uid).mediaId)
+        artworkLoad = future
+        Futures.addCallback(
+            future,
+            object : FutureCallback<ByteArray?> {
+                override fun onSuccess(result: ByteArray?) {
+                    if (released || result == null || artworkUid != uid || artworkLoad !== future) return
+                    artworkData = result
+                    invalidate()
+                }
+
+                // A failed or cancelled load leaves the item without artwork.
+                override fun onFailure(t: Throwable) = Unit
+            },
+            { loopHandler.post(it) },
+        )
+    }
 
     private fun invalidate() {
         if (!released) invalidateState()

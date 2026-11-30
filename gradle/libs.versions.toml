@@ -25,6 +25,8 @@ room = "2.8.5"
 datastore = "1.3.0"
 serializationJson = "1.13.0"
 coroutines = "1.11.0"
+# Newest stable (<release>3.6.3</release>); coil-compose brings coil-core.
+# https://repo1.maven.org/maven2/io/coil-kt/coil3/coil-compose/maven-metadata.xml
 coil = "3.6.3"
 robolectric = "4.18.1"
 # Robolectric runtime jar for SDK 37 (the highest SDK Robolectric 4.18.1 supports).
