@@ -192,7 +192,7 @@ dependencies = [
 [[package]]
 name = "mirelia-audio"
 version = "0.1.0"
-source = "git+https://github.com/yuias/Mirelia?rev=0a2bf060d02e521c600b1880e3cb321994508f4b#0a2bf060d02e521c600b1880e3cb321994508f4b"
+source = "git+https://github.com/yuias/Mirelia?rev=7108518b6de7f51e4069f23307f6bf555c1da21f#7108518b6de7f51e4069f23307f6bf555c1da21f"
 dependencies = [
  "mirelia-decode",
  "rubato",
@@ -201,7 +201,7 @@ dependencies = [
 [[package]]
 name = "mirelia-decode"
 version = "0.1.0"
-source = "git+https://github.com/yuias/Mirelia?rev=0a2bf060d02e521c600b1880e3cb321994508f4b#0a2bf060d02e521c600b1880e3cb321994508f4b"
+source = "git+https://github.com/yuias/Mirelia?rev=7108518b6de7f51e4069f23307f6bf555c1da21f#7108518b6de7f51e4069f23307f6bf555c1da21f"
 dependencies = [
  "ebur128",
  "symphonia",
