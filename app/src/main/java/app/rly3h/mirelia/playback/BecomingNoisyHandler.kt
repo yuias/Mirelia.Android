@@ -14,13 +14,22 @@ import androidx.media3.common.util.UnstableApi
 /**
  * The app's becoming-noisy handling: pauses [player] when the output route is about to change
  * to the speaker (headphones unplugged, Bluetooth disconnected). The receiver is registered only
- * while the player is meant to be playing. A later audio-focus policy can replace this class.
+ * while the player is meant to be playing, or paused by a focus loss that a gain would resume.
+ *
+ * Audio focus lives in [AudioFocusController]; this class stays the noisy handler. The pause it
+ * causes reaches [AudioFocusPolicy] through [EnginePlayer.pauseForBecomingNoisy], so a later
+ * focus gain does not resume it. During a focus pause the broadcast only clears the pending
+ * resume; the pause keeps its reason.
  */
 @OptIn(UnstableApi::class)
 class BecomingNoisyHandler(private val context: Context, private val player: EnginePlayer) : Player.Listener {
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            if (intent.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) player.pauseForBecomingNoisy()
+            if (intent.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
+                player.pauseForBecomingNoisy()
+                // Clearing a pending focus resume changes no player state, so no event follows.
+                update()
+            }
         }
     }
     private var registered = false
@@ -49,7 +58,8 @@ class BecomingNoisyHandler(private val context: Context, private val player: Eng
 
     private fun update() {
         // Buffering counts: the engine may be reloading after a device change while still playing.
-        val active = player.playWhenReady &&
+        // A focus pause that will resume counts too: an unplug in between must cancel the resume.
+        val active = (player.playWhenReady || player.isFocusResumePending) &&
             (player.playbackState == Player.STATE_READY || player.playbackState == Player.STATE_BUFFERING)
         setRegistered(active)
     }

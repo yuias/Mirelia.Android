@@ -44,6 +44,7 @@ class PlaybackService : MediaSessionService() {
                     .also { engine = it }
             },
             clock = SystemClock::elapsedRealtime,
+            focus = AudioFocusController(this, mainLooper),
         )
         val resolver = MediaStoreTrackResolver(MediaStoreSource(contentResolver))
         val sessionActivity = PendingIntent.getActivity(

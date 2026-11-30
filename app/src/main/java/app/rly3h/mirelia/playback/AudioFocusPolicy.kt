@@ -32,6 +32,9 @@ class AudioFocusPolicy {
     private var allowPlay = false
     private var volume = 1f
 
+    /** A focus gain would resume playback: focus or a bit-perfect duck caused the pause. */
+    val resumePending: Boolean get() = resumeOnGain
+
     /** The player is about to play; [granted] is [AudioFocus.request]'s result. */
     fun requestPlay(granted: Boolean): FocusDecision {
         resumeOnGain = false

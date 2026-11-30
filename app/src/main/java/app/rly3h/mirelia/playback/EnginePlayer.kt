@@ -12,6 +12,8 @@ import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import app.rly3h.mirelia.engine.AudioEngine
 import app.rly3h.mirelia.engine.EngineItem
+import app.rly3h.mirelia.engine.OutputPath
+import app.rly3h.mirelia.engine.OutputStatus
 import app.rly3h.mirelia.engine.PlaybackSnapshot
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
@@ -32,6 +34,11 @@ import kotlin.random.Random
  * Auto-advance is gapless: the entry [PlaybackQueue.autoAdvanceIndex] names is kept preloaded in
  * the engine's Next slot. When the engine cannot preload it (it rejects it, or none was set in
  * time), the entry is loaded as Current once the engine reports that the current one ended.
+ *
+ * With a [focus], a play requests audio focus first and a denied request leaves the player
+ * paused. [AudioFocusPolicy] decides what each focus change does; the pauses it did not cause
+ * (the user's, becoming noisy, device lost) are passed to it so that a later gain does not
+ * resume them. Without a [focus], none of this happens.
  */
 @OptIn(UnstableApi::class)
 class EnginePlayer(
@@ -39,6 +46,7 @@ class EnginePlayer(
     private val clock: () -> Long,
     random: Random = Random.Default,
     looper: Looper = Looper.getMainLooper(),
+    private val focus: AudioFocus? = null,
 ) : SimpleBasePlayer(looper) {
     private val queue = PlaybackQueue(random)
 
@@ -78,6 +86,24 @@ class EnginePlayer(
     private var positionMs = 0L
     private var positionAtMs = 0L
     private var positionRuns = false
+
+    private val policy = AudioFocusPolicy()
+
+    /** The path of the last output status, which decides between a duck and a pause. */
+    private var lastPath = OutputPath.NONE
+
+    /** The gain last handed to the engine for ducking. */
+    private var duckVolume = 1f
+
+    /** Whether the last focus request was granted and not abandoned since. */
+    private var holdsFocus = false
+
+    /**
+     * A focus gain would resume playback. [BecomingNoisyHandler] keeps its receiver registered
+     * meanwhile, because an unplug during such a pause must not be followed by a resume on the
+     * speaker.
+     */
+    internal val isFocusResumePending: Boolean get() = policy.resumePending
 
     private val engineListener = object : AudioEngine.Listener {
         override fun onSnapshot(s: PlaybackSnapshot) {
@@ -125,6 +151,10 @@ class EnginePlayer(
             invalidate()
         }
 
+        override fun onOutput(status: OutputStatus) {
+            lastPath = status.path
+        }
+
         override fun onError(token: Long, code: Int) {
             if (!isCurrent(token) || ended) return
             if (code == ERR_DEVICE_LOST) {
@@ -135,6 +165,7 @@ class EnginePlayer(
                 setPosition(currentPositionMs(), false, clock())
                 playWhenReady = false
                 playWhenReadyReason = Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY
+                policy.pause()
                 invalidate()
                 return
             }
@@ -156,6 +187,14 @@ class EnginePlayer(
     }
 
     private val engine: AudioEngine = engineFactory(engineListener)
+
+    init {
+        focus?.setListener { change ->
+            if (released) return@setListener
+            applyFocusDecision(policy.focusChange(change, lastPath))
+            invalidate()
+        }
+    }
 
     override fun getState(): State {
         val entries = queue.entries
@@ -264,6 +303,8 @@ class EnginePlayer(
 
     override fun handlePrepare(): ListenableFuture<*> {
         if (prepared) return Futures.immediateVoidFuture()
+        // A stop abandons focus but keeps playWhenReady, so the load below would play without it.
+        if (playWhenReady && focus != null && !holdsFocus) requestFocusToPlay()
         prepared = true
         ended = false
         error = null
@@ -273,18 +314,28 @@ class EnginePlayer(
     }
 
     override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
+        // A denied request keeps the player paused (or pauses it, when it was playing).
+        if (playWhenReady && focus != null && !requestFocusToPlay()) return Futures.immediateVoidFuture()
         applyPlayWhenReady(playWhenReady, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
+        if (!playWhenReady) policy.pause()
         return Futures.immediateVoidFuture()
     }
 
     /**
      * Pauses with the reason [Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY]; the
      * `Player` API has no way to pass a reason to `pause()`. Must be called on the player's
-     * application looper. Does nothing when already paused, which keeps that pause's reason.
+     * application looper. When already paused it keeps that pause's reason and only clears a
+     * pending focus resume, so a later focus gain cannot resume on the new route.
      */
     internal fun pauseForBecomingNoisy() {
-        if (released || !playWhenReady) return
+        if (released) return
+        if (!playWhenReady) {
+            // Paused by focus loss: the pause keeps its reason, but a gain must not resume it.
+            if (focus != null) policy.pause()
+            return
+        }
         applyPlayWhenReady(false, Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY)
+        policy.pause()
         invalidate()
     }
 
@@ -294,6 +345,35 @@ class EnginePlayer(
         // At the end there is nothing to resume; replaying is an explicit seek.
         if (prepared && !ended && queue.current != null) {
             if (playWhenReady) engine.play() else engine.pause()
+        }
+    }
+
+    /** Requests focus for a play and applies the decision; true when playing is allowed. */
+    private fun requestFocusToPlay(): Boolean {
+        val decision = policy.requestPlay(focus!!.request())
+        holdsFocus = decision.allowPlay
+        applyFocusDecision(decision)
+        return decision.allowPlay
+    }
+
+    /**
+     * Applies what [AudioFocusPolicy] decided after a play request or a focus change. The
+     * decision of [AudioFocusPolicy.pause] is not applied: the caller has paused already, with
+     * its own reason.
+     */
+    private fun applyFocusDecision(decision: FocusDecision) {
+        if (decision.volume != duckVolume) {
+            duckVolume = decision.volume
+            engine.setVolume(decision.volume)
+        }
+        if (!decision.allowPlay && playWhenReady) {
+            applyPlayWhenReady(false, Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS)
+        } else if (decision.shouldResume && !playWhenReady) {
+            applyPlayWhenReady(true, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
+        }
+        if (decision.abandon) {
+            holdsFocus = false
+            focus?.abandon()
         }
     }
 
@@ -412,11 +492,19 @@ class EnginePlayer(
         failures = 0
         snapshot = null
         dropCurrentToken()
+        if (focus != null) {
+            // Nothing is left to resume, and no gain arrives after the abandon.
+            policy.pause()
+            holdsFocus = false
+            focus.abandon()
+        }
         return Futures.immediateVoidFuture()
     }
 
     override fun handleRelease(): ListenableFuture<*> {
         released = true
+        focus?.setListener(null)
+        focus?.abandon()
         engine.release()
         return Futures.immediateVoidFuture()
     }
