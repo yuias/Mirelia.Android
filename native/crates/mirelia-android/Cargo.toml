@@ -1,0 +1,13 @@
+[package]
+name = "mirelia-android"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+# rlib lets `cargo test` build the crate on the host.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+mirelia-audio.workspace = true
+jni.workspace = true

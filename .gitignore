@@ -9,11 +9,10 @@
 build/
 local.properties
 
-# Rust build output and native libraries copied into the app by the Gradle build
-/target/
-/android/app/src/main/jniLibs/
+# Rust build output
+/native/target/
 
 # Release signing configuration
-/android/keystore.properties
+/keystore.properties
 *.jks
 *.keystore

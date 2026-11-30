@@ -1,0 +1,28 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+# Pinned by full commit hash so the audio core cannot change under a moved ref.
+mirelia-audio = { git = "https://github.com/yuias/Mirelia", rev = "0a2bf060d02e521c600b1880e3cb321994508f4b" }
+jni = "0.22"
+
+[profile.release]
+lto = "thin"
+# JNI exports catch_unwind; a panic must never cross into the JVM.
+panic = "unwind"
+
+# Used by the app's debug variant.
+[profile.android-dev]
+# symphonia built without optimisation cannot decode in real time.
+inherits = "release"
+lto = false
+debug = "line-tables-only"
+# Keeps the upstream rt_guard allocation check in the render callback active.
+debug-assertions = true
+overflow-checks = true
