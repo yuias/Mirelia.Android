@@ -1,0 +1,9 @@
+[package]
+name = "mirelia-tags"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+chardetng.workspace = true
+encoding_rs.workspace = true

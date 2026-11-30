@@ -11,6 +11,8 @@ publish = false
 # Pinned by full commit hash so the audio core cannot change under a moved ref.
 mirelia-audio = { git = "https://github.com/yuias/Mirelia", rev = "762f76f367571d57a89adf607ad2cd066f702421" }
 jni = "0.22"
+chardetng = "1.0.0"
+encoding_rs = "0.8.44"
 
 [profile.release]
 lto = "thin"
