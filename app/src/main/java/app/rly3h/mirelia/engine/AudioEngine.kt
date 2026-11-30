@@ -323,7 +323,10 @@ class AudioEngine(
             api.pause()
             isPlaying = false
             notifyError(currentItem?.token ?: deviceEvent.token, ERR_DEVICE_LOST)
-            scheduleIdleRelease()
+            // Release at once: the stream is dead, and resuming into it would only feed the
+            // pump, which discards audio while the position runs on in silence. A later
+            // play() reopens on the current route from the stored position.
+            return releaseNow()
         } else if (deviceEvent != null && session == Session.DRAINED) {
             // A drained session has nothing to lose; its stream is dead, so this close is immediate.
             return releaseNow()
