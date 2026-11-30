@@ -19,6 +19,7 @@ import app.rly3h.mirelia.ui.albums.AlbumsRoute
 import app.rly3h.mirelia.ui.artists.ArtistDetailRoute
 import app.rly3h.mirelia.ui.artists.ArtistsRoute
 import app.rly3h.mirelia.ui.components.PlayPaths
+import app.rly3h.mirelia.ui.playlists.LinkedPlaylistRoute
 import app.rly3h.mirelia.ui.playlists.PlaylistDetailRoute
 import app.rly3h.mirelia.ui.playlists.PlaylistsRoute
 import app.rly3h.mirelia.ui.songs.SongsRoute
@@ -57,8 +58,8 @@ fun tabTag(tab: Tab) = "tab:${tab.name}"
 fun screenTag(key: NavKey): String = "screen:${key::class.simpleName}"
 
 /**
- * The content of every destination. Songs, Albums, Artists, Playlists and the album, artist and
- * playlist details are real screens; the others are empty placeholders until their own screens
+ * The content of every destination. Songs, Albums, Artists, Playlists and the album, artist,
+ * playlist and linked playlist details are real screens; the others are empty placeholders until their own screens
  * replace them. The three tabs that list MediaStore audio show the access prompt instead of
  * their content while [audioGranted] is false. [onPlay] starts playback, [onOpen] pushes a
  * destination and [onBack] pops one. The entry content outlives a single call of this function,
@@ -86,7 +87,11 @@ fun mireliaEntries(
         }
     }
     entry<Playlists> {
-        PlaylistsRoute(onOpenPlaylist = { onOpen(PlaylistDetail(it)) }, onOpenSettings = onOpenSettings)
+        PlaylistsRoute(
+            onOpenPlaylist = { onOpen(PlaylistDetail(it)) },
+            onOpenLinked = { onOpen(LinkedPlaylist(it)) },
+            onOpenSettings = onOpenSettings,
+        )
     }
     entry<Settings> { Placeholder(it) }
     entry<AlbumDetail> { key -> AlbumDetailRoute(key, onPlay, onBack) }
@@ -94,7 +99,7 @@ fun mireliaEntries(
         ArtistDetailRoute(key, onPlay, onOpenAlbum = { onOpen(AlbumDetail(it)) }, onBack = onBack)
     }
     entry<PlaylistDetail> { key -> PlaylistDetailRoute(key, onPlay, onBack) }
-    entry<LinkedPlaylist> { Placeholder(it) }
+    entry<LinkedPlaylist> { key -> LinkedPlaylistRoute(key, onPlay, onOpen, onBack) }
 }
 
 @Composable
