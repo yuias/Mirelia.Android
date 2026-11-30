@@ -15,4 +15,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "Mirelia"
-// include(":app")
+include(":app")
