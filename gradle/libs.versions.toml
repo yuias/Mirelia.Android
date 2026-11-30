@@ -14,6 +14,8 @@ lifecycle = "2.11.1"
 navigation3 = "1.2.2"
 media3 = "1.11.1"
 room = "2.8.5"
+# Newest stable datastore-preferences; the 1.3.0-alpha/rc builds are older.
+# https://dl.google.com/android/maven2/androidx/datastore/datastore-preferences/maven-metadata.xml
 datastore = "1.3.0"
 serializationJson = "1.13.0"
 coroutines = "1.11.0"
