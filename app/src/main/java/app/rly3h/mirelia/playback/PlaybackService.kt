@@ -2,7 +2,9 @@ package app.rly3h.mirelia.playback
 
 import android.app.PendingIntent
 import android.content.Intent
+import android.media.AudioManager
 import android.os.SystemClock
+import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
@@ -10,10 +12,15 @@ import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import app.rly3h.mirelia.MainActivity
+import app.rly3h.mirelia.MireliaApplication
 import app.rly3h.mirelia.R
+import app.rly3h.mirelia.engine.AndroidAudioRouteSource
 import app.rly3h.mirelia.engine.AudioEngine
 import app.rly3h.mirelia.engine.HandlerThreadScheduler
 import app.rly3h.mirelia.engine.NativeEngineApi
+import app.rly3h.mirelia.engine.OutputRouteController
+import app.rly3h.mirelia.engine.OutputStatus
+import app.rly3h.mirelia.engine.TrackFormatSource
 import app.rly3h.mirelia.library.MediaStoreSource
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.CoroutineScope
@@ -34,14 +41,38 @@ class PlaybackService : MediaSessionService() {
     private var engine: AudioEngine? = null
     private var session: MediaSession? = null
     private var becomingNoisy: BecomingNoisyHandler? = null
+    private var routeSource: AndroidAudioRouteSource? = null
+
+    // Main thread only. A status posted before the engine's release can still arrive after
+    // onDestroy, and must not overwrite the NONE written there.
+    private var destroyed = false
 
     override fun onCreate() {
         super.onCreate()
+        val outputStatus = (application as MireliaApplication).graph.outputStatus
+        val routes = AndroidAudioRouteSource(getSystemService(AudioManager::class.java))
+        routeSource = routes
         val player = EnginePlayer(
             engineFactory = { listener ->
+                // The player keeps the output path for the focus policy; the status also goes
+                // to the UI and the log, which the player has no use for.
+                val observed = object : AudioEngine.Listener by listener {
+                    override fun onOutput(status: OutputStatus) {
+                        listener.onOutput(status)
+                        if (destroyed) return
+                        outputStatus.value = status
+                        Log.i(OUTPUT_TAG, "${status.path} plan=${status.plan} readback=${status.info}")
+                    }
+                }
                 // The clock is shared with the player, which extrapolates positions from it.
-                AudioEngine(NativeEngineApi(), scheduler, SystemClock::elapsedRealtime, mainExecutor, listener)
-                    .also { engine = it }
+                AudioEngine(
+                    NativeEngineApi(),
+                    scheduler,
+                    SystemClock::elapsedRealtime,
+                    mainExecutor,
+                    observed,
+                    OutputRouteController(routes, TrackFormatSource.Native),
+                ).also { engine = it }
             },
             clock = SystemClock::elapsedRealtime,
             focus = AudioFocusController(this, mainLooper),
@@ -61,11 +92,15 @@ class PlaybackService : MediaSessionService() {
         setMediaNotificationProvider(
             DefaultMediaNotificationProvider(this).apply { setSmallIcon(R.drawable.ic_notification) },
         )
+        routes.setRouteListener { engine?.onOutputRouteChanged() }
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
 
     override fun onDestroy() {
+        destroyed = true
+        routeSource?.setRouteListener(null)
+        routeSource = null
         scope.cancel()
         becomingNoisy?.release()
         becomingNoisy = null
@@ -78,6 +113,8 @@ class PlaybackService : MediaSessionService() {
         // guarantee, and a second one is a no-op. Posted before quit, so it still runs.
         engine?.release()
         engine = null
+        // The engine's release posts no status, so clear the one the UI sees here.
+        (application as MireliaApplication).graph.outputStatus.value = OutputStatus.NONE
         scheduler.quit()
         super.onDestroy()
     }
@@ -110,6 +147,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     private companion object {
+        const val OUTPUT_TAG = "MireliaOutput"
         const val NONE_KNOWN = "None of the requested items is in the library"
     }
 }
