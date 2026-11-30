@@ -3,6 +3,7 @@ plugins {
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.ksp)
+    alias(libs.plugins.room)
 }
 
 android {
@@ -39,6 +40,9 @@ android {
 }
 
 kotlin { jvmToolchain(21) }
+
+// The exported schema JSON is committed, so future migrations can be tested against it.
+room { schemaDirectory("$projectDir/schemas") }
 
 val nativeWorkspace = rootProject.layout.projectDirectory.dir("native")
 val cargoBin = providers.environmentVariable("CARGO_HOME")
@@ -109,6 +113,9 @@ dependencies {
     implementation(libs.media3.session)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.coroutines.guava)
+    implementation(libs.room.runtime)
+    implementation(libs.room.ktx)
+    ksp(libs.room.compiler)
     implementation(libs.datastore.preferences)
     implementation(libs.kotlinx.serialization.json)
     debugImplementation(libs.compose.ui.tooling)

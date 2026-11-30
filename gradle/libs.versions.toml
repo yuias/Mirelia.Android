@@ -3,6 +3,9 @@ agp = "9.5.3"
 # Version of the Kotlin compiler plugins (Compose, serialization). AGP 9 builds Kotlin itself,
 # so there is no kotlin-android plugin entry.
 kotlin = "2.4.21"
+# Newest release; since KSP 2.3 its version is no longer tied to the Kotlin version. The build
+# (Room kspDebugKotlin) is verified against Kotlin 2.4.21.
+# https://repo1.maven.org/maven2/com/google/devtools/ksp/symbol-processing-gradle-plugin/maven-metadata.xml
 ksp = "2.3.14"
 # 2026.11.01 (Compose 1.13) requires compileSdk 37.1; the build uses android-37.0.
 composeBom = "2026.09.00"
@@ -13,6 +16,9 @@ activity = "1.13.0"
 lifecycle = "2.11.1"
 navigation3 = "1.2.2"
 media3 = "1.11.1"
+# Newest stable (<release>2.8.5</release>); the same version applies to room-gradle-plugin.
+# https://dl.google.com/android/maven2/androidx/room/room-runtime/maven-metadata.xml
+# https://dl.google.com/android/maven2/androidx/room/room-gradle-plugin/maven-metadata.xml
 room = "2.8.5"
 # Newest stable datastore-preferences; the 1.3.0-alpha/rc builds are older.
 # https://dl.google.com/android/maven2/androidx/datastore/datastore-preferences/maven-metadata.xml

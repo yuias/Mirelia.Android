@@ -3,7 +3,9 @@ package app.rly3h.mirelia
 import android.content.Context
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.preferencesDataStoreFile
+import androidx.room.Room
 import app.rly3h.mirelia.engine.OutputStatus
+import app.rly3h.mirelia.library.db.MireliaDatabase
 import app.rly3h.mirelia.settings.SettingsStore
 import kotlinx.coroutines.flow.MutableStateFlow
 
@@ -17,4 +19,10 @@ class AppGraph(private val context: Context) {
             PreferenceDataStoreFactory.create(produceFile = { context.preferencesDataStoreFile("settings") }),
         )
     }
+
+    val database: MireliaDatabase by lazy {
+        Room.databaseBuilder(context, MireliaDatabase::class.java, "mirelia.db").build()
+    }
+
+    val trackDao by lazy { database.trackDao() }
 }
