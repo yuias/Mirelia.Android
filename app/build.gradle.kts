@@ -39,6 +39,45 @@ android {
 
 kotlin { jvmToolchain(21) }
 
+val nativeWorkspace = rootProject.layout.projectDirectory.dir("native")
+val cargoBin = providers.environmentVariable("CARGO_HOME")
+    .orElse(providers.systemProperty("user.home").map { "$it/.cargo" })
+    .map { "$it/bin" }
+val rustcVersionOutput = providers.exec { commandLine("${cargoBin.get()}/rustc", "-vV") }
+    .standardOutput.asText
+androidComponents {
+    onVariants { variant ->
+        val cargoTask = tasks.register<CargoNdkTask>(
+            "cargoNdk${variant.name.replaceFirstChar { it.uppercase() }}",
+        ) {
+            workspaceDir.set(nativeWorkspace)
+            sources.from(
+                fileTree(nativeWorkspace) {
+                    include(
+                        "**/*.rs",
+                        "**/Cargo.toml",
+                        "Cargo.lock",
+                        ".cargo/config.toml",
+                        "rust-toolchain.toml",
+                    )
+                    exclude("target/**")
+                },
+            )
+            crateName.set("mirelia-android")
+            cargoProfile.set(if (variant.buildType == "release") "release" else "android-dev")
+            abis.set(listOf("arm64-v8a", "x86_64"))
+            // The highest platform level NDK 27 ships; must not exceed minSdk.
+            apiLevel.set(35)
+            ndkVersion.set(android.ndkVersion)
+            ndkDirectory.set(androidComponents.sdkComponents.ndkDirectory)
+            cargoBinDir.set(cargoBin)
+            rustcVersion.set(rustcVersionOutput)
+            outputDir.set(layout.buildDirectory.dir("generated/cargoNdk/${variant.name}"))
+        }
+        variant.sources.jniLibs?.addGeneratedSourceDirectory(cargoTask, CargoNdkTask::outputDir)
+    }
+}
+
 // Robolectric downloads its android-all jar from Maven Central into ~/.m2 at test time.
 // Resolving it through Gradle instead keeps it in the Gradle cache and lets tests run
 // offline.
