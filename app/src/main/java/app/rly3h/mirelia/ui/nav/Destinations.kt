@@ -4,7 +4,6 @@ import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -20,7 +19,8 @@ import app.rly3h.mirelia.ui.albums.AlbumsRoute
 import app.rly3h.mirelia.ui.artists.ArtistDetailRoute
 import app.rly3h.mirelia.ui.artists.ArtistsRoute
 import app.rly3h.mirelia.ui.components.PlayPaths
-import app.rly3h.mirelia.ui.components.TabScaffold
+import app.rly3h.mirelia.ui.playlists.PlaylistDetailRoute
+import app.rly3h.mirelia.ui.playlists.PlaylistsRoute
 import app.rly3h.mirelia.ui.songs.SongsRoute
 import kotlinx.serialization.Serializable
 
@@ -57,12 +57,12 @@ fun tabTag(tab: Tab) = "tab:${tab.name}"
 fun screenTag(key: NavKey): String = "screen:${key::class.simpleName}"
 
 /**
- * The content of every destination. Songs, Albums, Artists and the album and artist details are
- * real screens; the others are empty placeholders until their own screens replace them. The three
- * tabs that list MediaStore audio show the access prompt instead of their content while
- * [audioGranted] is false. [onPlay] starts playback, [onOpen] pushes a destination and [onBack]
- * pops one. The entry content outlives a single call of this function, so changing inputs are
- * read through lambdas.
+ * The content of every destination. Songs, Albums, Artists, Playlists and the album, artist and
+ * playlist details are real screens; the others are empty placeholders until their own screens
+ * replace them. The three tabs that list MediaStore audio show the access prompt instead of
+ * their content while [audioGranted] is false. [onPlay] starts playback, [onOpen] pushes a
+ * destination and [onBack] pops one. The entry content outlives a single call of this function,
+ * so changing inputs are read through lambdas.
  */
 fun mireliaEntries(
     audioGranted: () -> Boolean,
@@ -85,13 +85,15 @@ fun mireliaEntries(
             ArtistsRoute(onOpenArtist = { onOpen(ArtistDetail(it)) }, onOpenSettings = onOpenSettings)
         }
     }
-    entry<Playlists> { TabPlaceholder(R.string.tab_playlists, it, onOpenSettings) }
+    entry<Playlists> {
+        PlaylistsRoute(onOpenPlaylist = { onOpen(PlaylistDetail(it)) }, onOpenSettings = onOpenSettings)
+    }
     entry<Settings> { Placeholder(it) }
     entry<AlbumDetail> { key -> AlbumDetailRoute(key, onPlay, onBack) }
     entry<ArtistDetail> { key ->
         ArtistDetailRoute(key, onPlay, onOpenAlbum = { onOpen(AlbumDetail(it)) }, onBack = onBack)
     }
-    entry<PlaylistDetail> { Placeholder(it) }
+    entry<PlaylistDetail> { key -> PlaylistDetailRoute(key, onPlay, onBack) }
     entry<LinkedPlaylist> { Placeholder(it) }
 }
 
@@ -109,10 +111,4 @@ private fun LibraryGate(audioGranted: () -> Boolean, onRequestAudio: () -> Unit,
 @Composable
 private fun Placeholder(key: NavKey) {
     Box(Modifier.fillMaxSize().testTag(screenTag(key)))
-}
-
-/** A tab screen with nothing in it yet. */
-@Composable
-private fun TabPlaceholder(@StringRes title: Int, key: NavKey, onOpenSettings: () -> Unit) {
-    TabScaffold(title, key, onOpenSettings) { padding -> Box(Modifier.padding(padding).fillMaxSize()) }
 }

@@ -15,7 +15,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -29,14 +31,19 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import app.rly3h.mirelia.R
 import app.rly3h.mirelia.ui.components.ArtworkThumb
 import app.rly3h.mirelia.ui.components.DetailScaffold
+import app.rly3h.mirelia.ui.components.MenuAction
+import app.rly3h.mirelia.ui.components.OverflowMenu
 import app.rly3h.mirelia.ui.components.PlayPaths
 import app.rly3h.mirelia.ui.components.PlayShuffleButtons
 import app.rly3h.mirelia.ui.components.appGraph
 import app.rly3h.mirelia.ui.nav.AlbumDetail
+import app.rly3h.mirelia.ui.playlists.AddToPlaylistSheet
+import app.rly3h.mirelia.ui.playlists.AddToPlaylistSlot
 
 class AlbumDetailActions(
     val onPlay: PlayPaths,
     val onBack: () -> Unit,
+    val addToPlaylist: AddToPlaylistSlot = { trackIds, onDismiss -> AddToPlaylistSheet(trackIds, onDismiss) },
 )
 
 /** Binds [AlbumDetailScreen] to a ViewModel that lives as long as this back stack entry. */
@@ -52,7 +59,18 @@ fun AlbumDetailRoute(key: AlbumDetail, onPlay: PlayPaths, onBack: () -> Unit) {
 
 @Composable
 fun AlbumDetailScreen(key: AlbumDetail, state: AlbumDetailState, actions: AlbumDetailActions) {
-    DetailScaffold(key, actions.onBack) { padding ->
+    // The ids of the tracks the open sheet adds: one track, or the whole album.
+    var sheetTrackIds by remember { mutableStateOf<List<Long>?>(null) }
+    DetailScaffold(
+        key,
+        actions.onBack,
+        actions = {
+            val tracks = state.tracks
+            if (!tracks.isNullOrEmpty()) {
+                OverflowMenu(listOf(MenuAction(R.string.add_album_to_playlist) { sheetTrackIds = tracks.map { it.id } }))
+            }
+        },
+    ) { padding ->
         val tracks = state.tracks
         val paths = remember(tracks) { tracks.orEmpty().map { it.path } }
         LazyColumn(Modifier.padding(padding)) {
@@ -99,9 +117,13 @@ fun AlbumDetailScreen(key: AlbumDetail, state: AlbumDetailState, actions: AlbumD
                             )
                         }
                     },
+                    trailingContent = {
+                        OverflowMenu(listOf(MenuAction(R.string.add_to_playlist) { sheetTrackIds = listOf(track.id) }))
+                    },
                     modifier = Modifier.clickable { actions.onPlay(paths, index, false) },
                 )
             }
         }
     }
+    sheetTrackIds?.let { ids -> actions.addToPlaylist(ids) { sheetTrackIds = null } }
 }
