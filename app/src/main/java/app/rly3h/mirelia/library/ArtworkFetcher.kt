@@ -24,13 +24,20 @@ fun interface ArtworkSource {
     fun read(path: String): ByteArray?
 }
 
+/** The cache key of the artwork of the file at [path]: the modification time and size make a re-tagged file a new key. */
+internal fun artworkCacheKey(path: String): String {
+    val file = File(path)
+    return "$path|${file.lastModified()}|${file.length()}"
+}
+
 /** The file has no readable embedded artwork. Coil reports it as an error result. */
 class NoArtworkException(path: String) : IOException("No embedded artwork in $path")
 
 /**
- * Coil [Fetcher] for [MireliaArt]. Coil's memory cache is keyed by [Key]. The disk cache,
- * when the image loader has one, holds the raw embedded bytes under a key that also holds the
- * file's modification time and size, so a re-tagged file is read again.
+ * Coil [Fetcher] for [MireliaArt]. Coil's memory cache is keyed by [Key]. Both it and the disk
+ * cache, when the image loader has one, use a key that holds the file's modification time and
+ * size ([artworkCacheKey]), so a re-tagged file is read again. The disk cache holds the raw
+ * embedded bytes.
  */
 class ArtworkFetcher(
     private val data: MireliaArt,
@@ -41,8 +48,7 @@ class ArtworkFetcher(
 ) : Fetcher {
     override suspend fun fetch(): FetchResult = withContext(ioDispatcher) {
         val cache = imageLoader.diskCache
-        val file = File(data.path)
-        val key = "${data.path}|${file.lastModified()}|${file.length()}"
+        val key = artworkCacheKey(data.path)
 
         if (cache != null && options.diskCachePolicy.readEnabled) {
             cache.openSnapshot(key)?.let { snapshot ->
@@ -59,9 +65,12 @@ class ArtworkFetcher(
         if (cache != null && options.diskCachePolicy.writeEnabled) {
             val editor = cache.openEditor(key)
             if (editor != null) {
+                var committed = false
                 try {
                     cache.fileSystem.write(editor.data) { write(bytes) }
-                    editor.commitAndOpenSnapshot()?.let { snapshot ->
+                    val snapshot = editor.commitAndOpenSnapshot()
+                    committed = true
+                    if (snapshot != null) {
                         return@withContext SourceFetchResult(
                             ImageSource(snapshot.data, cache.fileSystem, key, snapshot),
                             null,
@@ -70,20 +79,29 @@ class ArtworkFetcher(
                     }
                 } catch (e: IOException) {
                     // A failed cache write must not fail the image; serve the bytes in memory.
-                    editor.abort()
+                } finally {
+                    // An editor left open would block every later write of this key.
+                    if (!committed) editor.abort()
                 }
             }
         }
         SourceFetchResult(ImageSource(Buffer().write(bytes), options.fileSystem), null, DataSource.DISK)
     }
 
-    class Factory(private val source: ArtworkSource) : Fetcher.Factory<MireliaArt> {
+    /**
+     * Every fetch reads a whole embedded image into memory, so [ioDispatcher] should limit how
+     * many run at once; a grid that scrolls fast would otherwise hold dozens of them.
+     */
+    class Factory(
+        private val source: ArtworkSource,
+        private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    ) : Fetcher.Factory<MireliaArt> {
         override fun create(data: MireliaArt, options: Options, imageLoader: ImageLoader): Fetcher =
-            ArtworkFetcher(data, options, imageLoader, source)
+            ArtworkFetcher(data, options, imageLoader, source, ioDispatcher)
     }
 
-    /** The memory cache key: the path alone, because a new file path means new artwork. */
+    /** The memory cache key: the path with the file's modification time and size, so a retag shows its new artwork. */
     object Key : Keyer<MireliaArt> {
-        override fun key(data: MireliaArt, options: Options): String = "mireliaart:${data.path}"
+        override fun key(data: MireliaArt, options: Options): String = "mireliaart:${artworkCacheKey(data.path)}"
     }
 }
