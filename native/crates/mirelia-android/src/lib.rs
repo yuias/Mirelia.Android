@@ -1,6 +1,7 @@
 //! JNI bindings for the Mirelia Android app (`libmirelia_android.so`).
 
 mod engine_jni;
+mod tags_jni;
 
 use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};

@@ -52,7 +52,7 @@ impl Drop for PlayOutGuard<'_> {
 }
 
 /// Runs `f`, returning `fallback` if it panics.
-fn guarded<T>(fallback: T, f: impl FnOnce() -> T) -> T {
+pub(crate) fn guarded<T>(fallback: T, f: impl FnOnce() -> T) -> T {
     catch_unwind(AssertUnwindSafe(f)).unwrap_or(fallback)
 }
 
@@ -151,7 +151,7 @@ fn pack_output_info(opened: Option<OpenedStream>) -> [i32; OUTPUT_INFO_LEN] {
 
 /// Copies `values` to the start of `array`. A too-short array is a caller bug; it is left
 /// untouched rather than leaving an exception pending in the JVM.
-fn fill_array<T: TypeArray>(env: &Env, array: &JPrimitiveArray<T>, values: &[T]) {
+pub(crate) fn fill_array<T: TypeArray>(env: &Env, array: &JPrimitiveArray<T>, values: &[T]) {
     if array.len(env).is_ok_and(|len| len >= values.len()) {
         let _ = array.set_region(env, 0, values);
     }

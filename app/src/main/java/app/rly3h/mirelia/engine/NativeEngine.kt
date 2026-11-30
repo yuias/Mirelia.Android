@@ -6,6 +6,14 @@ internal object NativeEngine {
         System.loadLibrary("mirelia_android")
     }
 
+    /**
+     * Does nothing itself: calling it initializes this object, which loads the library. Other
+     * native objects in the same library call it first, because the library's `JNI_OnLoad`
+     * initializes `NativeEngine` and a load started from elsewhere would nest.
+     */
+    @JvmStatic
+    fun ensureLoaded() {}
+
     @Volatile
     @JvmStatic
     var wakeListener: (() -> Unit)? = null

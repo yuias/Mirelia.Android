@@ -302,6 +302,7 @@ dependencies = [
  "jni",
  "mirelia-audio",
  "mirelia-out-aaudio",
+ "mirelia-tags",
 ]
 
 [[package]]
