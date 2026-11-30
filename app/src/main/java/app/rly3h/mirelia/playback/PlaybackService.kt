@@ -21,7 +21,6 @@ import app.rly3h.mirelia.engine.NativeEngineApi
 import app.rly3h.mirelia.engine.OutputRouteController
 import app.rly3h.mirelia.engine.OutputStatus
 import app.rly3h.mirelia.engine.TrackFormatSource
-import app.rly3h.mirelia.library.MediaStoreSource
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -77,7 +76,7 @@ class PlaybackService : MediaSessionService() {
             clock = SystemClock::elapsedRealtime,
             focus = AudioFocusController(this, mainLooper),
         )
-        val resolver = MediaStoreTrackResolver(MediaStoreSource(contentResolver))
+        val resolver = RoomTrackResolver((application as MireliaApplication).graph.trackDao)
         val sessionActivity = PendingIntent.getActivity(
             this,
             0,

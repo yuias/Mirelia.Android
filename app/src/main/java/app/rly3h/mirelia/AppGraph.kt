@@ -5,6 +5,7 @@ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.preferencesDataStoreFile
 import androidx.room.Room
 import app.rly3h.mirelia.engine.OutputStatus
+import app.rly3h.mirelia.library.LibraryRepository
 import app.rly3h.mirelia.library.LibraryScanner
 import app.rly3h.mirelia.library.MediaStoreDiscovery
 import app.rly3h.mirelia.library.NativeTags
@@ -29,6 +30,8 @@ class AppGraph(private val context: Context) {
     }
 
     val trackDao by lazy { database.trackDao() }
+
+    val libraryRepository by lazy { LibraryRepository(trackDao) }
 
     internal val libraryScanner by lazy {
         LibraryScanner(

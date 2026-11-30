@@ -6,11 +6,9 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaSession
-import app.rly3h.mirelia.library.DiscoveredFile
-import app.rly3h.mirelia.library.MediaStoreSource
+import app.rly3h.mirelia.library.db.TrackDao
+import app.rly3h.mirelia.library.db.TrackEntity
 import com.google.common.collect.ImmutableList
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 
 /**
  * Turns the media ids a controller sends (absolute file paths) into playable [MediaItem]s.
@@ -25,23 +23,32 @@ fun interface TrackResolver {
     suspend fun resolve(mediaIds: List<String>): List<MediaItem>
 }
 
-/** Slice-era resolver: a path is known when MediaStore lists it as a supported music file. */
-class MediaStoreTrackResolver(private val source: MediaStoreSource) : TrackResolver {
+/**
+ * Resolves ids against the Room library. A path is known only when a row has exactly that
+ * `path`: the query and the lookup both compare the full string, not [app.rly3h.mirelia.library.PathKey],
+ * so a case, `..` or Unicode-form variant of a known path is dropped like any other unknown id.
+ * Room runs suspend queries on its own executor, so this never blocks the caller's thread.
+ */
+class RoomTrackResolver(private val dao: TrackDao) : TrackResolver {
     override suspend fun resolve(mediaIds: List<String>): List<MediaItem> {
-        val known = withContext(Dispatchers.IO) { source.findByPaths(mediaIds) }.associateBy { it.path }
+        val known = dao.byPaths(mediaIds.distinct()).associateBy { it.path }
         return mediaIds.mapNotNull { id -> known[id]?.let(::toMediaItem) }
     }
 
-    private fun toMediaItem(file: DiscoveredFile): MediaItem {
-        val title = file.title?.takeIf { it.isNotBlank() }
-            ?: file.path.substringAfterLast('/').substringBeforeLast('.')
+    private fun toMediaItem(track: TrackEntity): MediaItem {
         val metadata = MediaMetadata.Builder()
-            .setTitle(title)
-            .setDurationMs(file.durationMs.takeIf { it > 0 })
+            .setTitle(track.title)
+            .setArtist(track.artist?.takeIf { it.isNotBlank() })
+            .setAlbumTitle(track.album?.takeIf { it.isNotBlank() })
+            .setAlbumArtist(track.albumArtist?.takeIf { it.isNotBlank() })
+            .setTrackNumber(track.trackNumber)
+            .setDiscNumber(track.discNumber)
+            .setDurationMs(track.durationMs.takeIf { it > 0 })
             .setIsPlayable(true)
             .setIsBrowsable(false)
             .build()
-        return MediaItem.Builder().setMediaId(file.path).setMediaMetadata(metadata).build()
+        // The id is the row's path, which equals the requested id because only exact matches are kept.
+        return MediaItem.Builder().setMediaId(track.path).setMediaMetadata(metadata).build()
     }
 }
 

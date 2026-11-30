@@ -51,18 +51,16 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
+import app.rly3h.mirelia.MireliaApplication
 import app.rly3h.mirelia.R
-import app.rly3h.mirelia.library.MediaStoreSource
+import app.rly3h.mirelia.library.SongItem
 import app.rly3h.mirelia.playback.PlayerConnection
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.withContext
-
-private data class SliceRow(val path: String, val title: String)
+import kotlinx.coroutines.flow.map
 
 /**
- * Temporary vertical-slice screen: the MediaStore audio files in a plain list, and a bar for
- * the current track. It is replaced by the app shell.
+ * Temporary vertical-slice screen: the library's songs in a plain list, and a bar for the
+ * current track. It is replaced by the app shell.
  */
 @Composable
 fun SliceScreen(connection: PlayerConnection) {
@@ -90,17 +88,16 @@ fun SliceScreen(connection: PlayerConnection) {
         }
     }
 
-    var rows by remember { mutableStateOf<List<SliceRow>?>(null) }
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    // The list comes from Room, which is what the playback service resolves ids against, so
+    // every listed row is playable. A grant that arrives after start-up needs its own scan.
+    val graph = (context.applicationContext as MireliaApplication).graph
+    val songs by remember { graph.libraryRepository.songs.map<List<SongItem>, List<SongItem>?> { it } }
+        .collectAsStateWithLifecycle(initialValue = null)
+    var scanned by remember { mutableStateOf(false) }
     LaunchedEffect(audioGranted) {
         if (!audioGranted) return@LaunchedEffect
-        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            rows = withContext(Dispatchers.IO) {
-                MediaStoreSource(context.contentResolver).queryAll()
-                    .map { SliceRow(it.path, it.title?.takeIf(String::isNotBlank) ?: fileTitle(it.path)) }
-                    .sortedBy { it.title.lowercase() }
-            }
-        }
+        graph.libraryScanner.scanIfChanged()
+        scanned = true
     }
 
     Scaffold(
@@ -113,7 +110,7 @@ fun SliceScreen(connection: PlayerConnection) {
         },
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
-            val loaded = rows
+            val loaded = songs
             when {
                 !audioGranted -> Button(onClick = {
                     // After a denial the system no longer shows its dialog; only settings can grant.
@@ -129,7 +126,8 @@ fun SliceScreen(connection: PlayerConnection) {
                 }) { Text(stringResource(R.string.allow_music_access)) }
 
                 loaded == null -> Unit
-                loaded.isEmpty() -> Text(stringResource(R.string.no_music))
+                // Until the first scan has finished, an empty library only means "not scanned yet".
+                loaded.isEmpty() -> if (scanned) Text(stringResource(R.string.no_music))
                 else -> {
                     val paths = remember(loaded) { loaded.map { it.path } }
                     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 8.dp)) {
@@ -205,5 +203,3 @@ private fun NowPlayingBar(connection: PlayerConnection, modifier: Modifier = Mod
 
 private fun isGranted(context: android.content.Context, permission: String) =
     ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
-
-private fun fileTitle(path: String) = path.substringAfterLast('/').substringBeforeLast('.')

@@ -1,0 +1,91 @@
+package app.rly3h.mirelia.library
+
+import app.rly3h.mirelia.library.db.AlbumRow
+import app.rly3h.mirelia.library.db.ArtistRow
+import app.rly3h.mirelia.library.db.TrackDao
+import app.rly3h.mirelia.library.db.TrackEntity
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
+
+/**
+ * One track as a list row. [path] is the media id to play it by. [artworkPath] is the path
+ * to load artwork from, or null when the file has none.
+ */
+data class SongItem(
+    val path: String,
+    val title: String,
+    val artist: String?,
+    val album: String?,
+    val durationMs: Long,
+    val trackNumber: Int?,
+    val discNumber: Int?,
+    val artworkPath: String?,
+)
+
+/** One album. [artworkPath] is the path of its first track that has artwork, if any. */
+data class AlbumItem(
+    val albumKey: String,
+    val title: String?,
+    val artist: String?,
+    val trackCount: Int,
+    val artworkPath: String?,
+)
+
+data class ArtistItem(
+    val artistKey: String,
+    val name: String?,
+    val albumCount: Int,
+    val trackCount: Int,
+)
+
+/**
+ * The library as the UI reads it. The flows re-emit when the database changes, and the
+ * mapping to row models runs off the collector's thread.
+ */
+class LibraryRepository(private val dao: TrackDao) {
+    val songs: Flow<List<SongItem>> = dao.songs().mapRows(::songItem)
+
+    val albums: Flow<List<AlbumItem>> = dao.albums().mapRows(::albumItem)
+
+    val artists: Flow<List<ArtistItem>> = dao.artists().mapRows(::artistItem)
+
+    /** The tracks of an album, ordered by disc, track number, then title. */
+    fun albumTracks(albumKey: String): Flow<List<SongItem>> = dao.albumTracks(albumKey).mapRows(::songItem)
+
+    /** The albums that have at least one track listed under this artist. */
+    fun artistAlbums(artistKey: String): Flow<List<AlbumItem>> = dao.artistAlbums(artistKey).mapRows(::albumItem)
+
+    /** Every track listed under this artist, ordered by album, disc, track number, then title. */
+    fun artistTracks(artistKey: String): Flow<List<SongItem>> = dao.artistTracks(artistKey).mapRows(::songItem)
+
+    private fun <T, R> Flow<List<T>>.mapRows(transform: (T) -> R): Flow<List<R>> =
+        map { rows -> rows.map(transform) }.flowOn(Dispatchers.Default)
+
+    private fun songItem(track: TrackEntity) = SongItem(
+        path = track.path,
+        title = track.title,
+        artist = track.artist?.takeIf { it.isNotBlank() },
+        album = track.album?.takeIf { it.isNotBlank() },
+        durationMs = track.durationMs,
+        trackNumber = track.trackNumber,
+        discNumber = track.discNumber,
+        artworkPath = track.path.takeIf { track.hasArtwork },
+    )
+
+    private fun albumItem(row: AlbumRow) = AlbumItem(
+        albumKey = row.albumKey,
+        title = row.album?.takeIf { it.isNotBlank() },
+        artist = row.artist?.takeIf { it.isNotBlank() },
+        trackCount = row.trackCount,
+        artworkPath = row.artworkPath,
+    )
+
+    private fun artistItem(row: ArtistRow) = ArtistItem(
+        artistKey = row.artistKey,
+        name = row.name?.takeIf { it.isNotBlank() },
+        albumCount = row.albumCount,
+        trackCount = row.trackCount,
+    )
+}
