@@ -273,13 +273,28 @@ class EnginePlayer(
     }
 
     override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
+        applyPlayWhenReady(playWhenReady, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
+        return Futures.immediateVoidFuture()
+    }
+
+    /**
+     * Pauses with the reason [Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY]; the
+     * `Player` API has no way to pass a reason to `pause()`. Must be called on the player's
+     * application looper. Does nothing when already paused, which keeps that pause's reason.
+     */
+    internal fun pauseForBecomingNoisy() {
+        if (released || !playWhenReady) return
+        applyPlayWhenReady(false, Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY)
+        invalidate()
+    }
+
+    private fun applyPlayWhenReady(playWhenReady: Boolean, reason: Int) {
         this.playWhenReady = playWhenReady
-        playWhenReadyReason = Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST
+        playWhenReadyReason = reason
         // At the end there is nothing to resume; replaying is an explicit seek.
         if (prepared && !ended && queue.current != null) {
             if (playWhenReady) engine.play() else engine.pause()
         }
-        return Futures.immediateVoidFuture()
     }
 
     override fun handleSeek(mediaItemIndex: Int, positionMs: Long, seekCommand: Int): ListenableFuture<*> {

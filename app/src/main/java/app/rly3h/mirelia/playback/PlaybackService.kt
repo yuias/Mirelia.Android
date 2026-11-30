@@ -33,6 +33,7 @@ class PlaybackService : MediaSessionService() {
     private val scheduler = HandlerThreadScheduler()
     private var engine: AudioEngine? = null
     private var session: MediaSession? = null
+    private var becomingNoisy: BecomingNoisyHandler? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -51,6 +52,7 @@ class PlaybackService : MediaSessionService() {
             Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
+        becomingNoisy = BecomingNoisyHandler(this, player)
         session = MediaSession.Builder(this, player)
             .setCallback(ResolverCallback(resolver))
             .setSessionActivity(sessionActivity)
@@ -64,6 +66,8 @@ class PlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         scope.cancel()
+        becomingNoisy?.release()
+        becomingNoisy = null
         session?.let {
             it.player.release()
             it.release()
