@@ -118,8 +118,9 @@ class NativeOutputTest {
                 "play-out drop: closeDevice(playOutTail=true) took $ms ms, " +
                     "outputInfo before close = ${info.toList()}",
             )
-            // The native wait is bounded by min(2 s, capacity / rate + 100 ms).
-            assertTrue("play-out drop took $ms ms", ms <= 2_500)
+            // The native wait is bounded by min(2 s, capacity / rate + 100 ms). The lower
+            // bound catches a close that cuts the queued tail (observed tail: 45-91 ms).
+            assertTrue("play-out drop took $ms ms", ms in 30..2_500)
         } finally {
             NativeEngine.destroy(handle)
         }

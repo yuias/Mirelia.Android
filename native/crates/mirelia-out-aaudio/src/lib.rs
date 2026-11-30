@@ -19,7 +19,7 @@ use mirelia_audio::output::{
 };
 
 pub use convert::*;
-pub use drop::{DropAction, drop_action};
+pub use drop::{DropAction, drop_action, play_out_budget, play_out_sleep, tail_duration};
 
 #[cfg(target_os = "android")]
 mod aaudio;

@@ -8,7 +8,7 @@ use std::ptr;
 use std::slice;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::thread::JoinHandle;
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use mirelia_audio::events::{EventKind, EventSink};
@@ -20,7 +20,8 @@ use ndk_sys as sys;
 
 use crate::slot::RenderSlot;
 use crate::{
-    DropAction, OpenedStream, OutputControl, SampleFormat, WakeFn, drop_action, render_converted,
+    DropAction, OpenedStream, OutputControl, SampleFormat, WakeFn, drop_action, play_out_budget,
+    play_out_sleep, render_converted, tail_duration,
 };
 
 /// `MireliaResult` code carried by the `DeviceLost` event.
@@ -29,8 +30,6 @@ const DEVICE_LOST_CODE: i32 = -3;
 const MIN_SCRATCH_FRAMES: i32 = 4096;
 /// How long a cut waits for the stream to pause before flushing.
 const CUT_PAUSE_TIMEOUT: Duration = Duration::from_millis(200);
-/// Longest wait for a play-out to finish.
-const PLAY_OUT_MAX: Duration = Duration::from_secs(2);
 /// The pump renders once per this much wall time.
 const PUMP_PERIOD: Duration = Duration::from_millis(10);
 
@@ -518,13 +517,26 @@ impl Drop for AAudioOutput {
         // 3. Run it. All results are ignored: the stream is closed right after either way.
         match action {
             DropAction::PlayOut => {
+                let rate = self.format.sample_rate;
+                let budget = play_out_budget(self.buffer_capacity, rate);
+                // Counts are read before the stop: on the legacy AudioTrack path (no MMAP)
+                // the stream reports STOPPED within microseconds with frames still queued,
+                // framesRead jumps to framesWritten and timestamps fail. Closing then cuts
+                // the tail, so wait it out ourselves; the stop itself keeps draining.
+                // SAFETY: `stream` is open.
+                let (written, read) = unsafe {
+                    (
+                        sys::AAudioStream_getFramesWritten(self.stream),
+                        sys::AAudioStream_getFramesRead(self.stream),
+                    )
+                };
+                let tail = tail_duration(written, read, rate);
+                let stopped_at = Instant::now();
                 // SAFETY: `stream` is open.
                 let _ = unsafe { sys::AAudioStream_requestStop(self.stream) };
-                let rate = u64::from(self.format.sample_rate.max(1));
-                let capacity = u64::try_from(self.buffer_capacity).unwrap_or(0);
-                let drain =
-                    Duration::from_millis(capacity * 1000 / rate) + Duration::from_millis(100);
-                self.wait_out(sys::AAUDIO_STREAM_STATE_STOPPING, drain.min(PLAY_OUT_MAX));
+                self.wait_out(sys::AAUDIO_STREAM_STATE_STOPPING, budget);
+                // A drop is not the render callback, so sleeping here is allowed.
+                thread::sleep(play_out_sleep(tail, stopped_at.elapsed(), budget));
             }
             DropAction::Cut => {
                 // The engine's worker is already shut down here, so nothing waits on the
