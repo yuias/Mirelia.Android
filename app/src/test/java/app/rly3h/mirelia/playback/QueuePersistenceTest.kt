@@ -7,6 +7,8 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import app.rly3h.mirelia.library.db.MireliaDatabase
 import app.rly3h.mirelia.library.db.SavedQueueDao
+import app.rly3h.mirelia.library.db.SavedQueueEntity
+import app.rly3h.mirelia.settings.SavedQueueState
 import app.rly3h.mirelia.settings.SettingsStore
 import app.rly3h.mirelia.ui.testTrack
 import kotlinx.coroutines.CoroutineScope
@@ -137,5 +139,73 @@ class QueuePersistenceTest {
 
         assertEquals(listOf(a), items.mediaItems.map { it.mediaId })
         assertEquals(0, items.startIndex)
+    }
+
+    // Counts the writes of the path table, which a Room dao would hide.
+    private class CountingDao : SavedQueueDao() {
+        var stored = emptyList<String>()
+        var replaces = 0
+        var failNext = false
+
+        override suspend fun paths() = stored
+
+        override suspend fun clear() = Unit
+
+        override suspend fun insertAll(rows: List<SavedQueueEntity>) = Unit
+
+        override suspend fun replace(paths: List<String>) {
+            if (failNext) {
+                failNext = false
+                throw IllegalStateException("Write failed")
+            }
+            replaces++
+            stored = paths
+        }
+    }
+
+    @Test
+    fun pathsAreRewrittenOnlyWhenTheListChanges() = runBlocking {
+        val counting = CountingDao()
+        val persistence = QueuePersistence(counting, settings)
+
+        persistence.save(snapshot(listOf(a, b, c), 0, 0))
+        assertEquals(1, counting.replaces)
+
+        // A new current entry, position or mode is state only.
+        persistence.save(QueueSnapshot(listOf(a, b, c), 2, 7_000, shuffle = true, repeat = RepeatMode.ONE))
+        assertEquals(1, counting.replaces)
+        settings.savedQueueState()!!.let {
+            assertEquals(2, it.index)
+            assertEquals(7_000L, it.positionMs)
+            assertEquals(true, it.shuffle)
+            assertEquals("ONE", it.repeat)
+        }
+
+        persistence.save(snapshot(listOf(a, c, b), 0, 0))
+        assertEquals(2, counting.replaces)
+        assertEquals(listOf(a, c, b), counting.stored)
+
+        persistence.save(snapshot(emptyList(), -1, 0))
+        persistence.save(snapshot(emptyList(), -1, 0))
+        assertEquals(3, counting.replaces)
+
+        // A write that failed is tried again, not taken for done.
+        counting.failNext = true
+        runCatching { persistence.save(snapshot(listOf(a), 0, 0)) }
+        persistence.save(snapshot(listOf(a), 0, 0))
+        assertEquals(listOf(a), counting.stored)
+    }
+
+    @Test
+    fun restoredPathsAreNotWrittenAgain() = runBlocking {
+        val counting = CountingDao().apply { stored = listOf(a, b) }
+        settings.setSavedQueueState(SavedQueueState(1, 0, shuffle = false, repeat = "OFF"))
+        val persistence = QueuePersistence(counting, settings)
+
+        persistence.restore(resolver)
+        persistence.save(snapshot(listOf(a, b), 0, 500))
+
+        assertEquals(0, counting.replaces)
+        assertEquals(0, settings.savedQueueState()!!.index)
     }
 }

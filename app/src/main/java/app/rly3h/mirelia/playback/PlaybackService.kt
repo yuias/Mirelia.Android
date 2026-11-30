@@ -23,13 +23,10 @@ import app.rly3h.mirelia.engine.OutputRouteController
 import app.rly3h.mirelia.engine.OutputStatus
 import app.rly3h.mirelia.engine.TrackFormatSource
 import com.google.common.util.concurrent.ListenableFuture
-import java.util.concurrent.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -61,11 +58,7 @@ class PlaybackService : MediaSessionService() {
     // and a slow one cannot land after a newer one. Closed in onDestroy, which ends the consumer.
     private val queueSaves = Channel<QueueSnapshot>(Channel.CONFLATED)
     private var saveJob: Job? = null
-    private lateinit var restoredQueue: Deferred<RestoredQueue?>
-
-    // Set once the saved queue has been loaded and put into the player. Until then the player is
-    // empty only because nothing was restored yet, and saving it would clear the saved queue.
-    private var queueRestoreSettled = false
+    private lateinit var queueStartup: QueueStartup
 
     // Main thread only. A status posted before the engine's release can still arrive after
     // onDestroy, and must not overwrite the NONE written there.
@@ -105,6 +98,7 @@ class PlaybackService : MediaSessionService() {
             artwork = { path -> scope.future { notificationArtwork.load(path) } },
         )
         val resolver = RoomTrackResolver(graph.trackDao)
+        queueStartup = QueueStartup(graph.queuePersistence, resolver)
         val sessionActivity = PendingIntent.getActivity(
             this,
             0,
@@ -116,7 +110,7 @@ class PlaybackService : MediaSessionService() {
             .setCallback(ResolverCallback(resolver))
             .setSessionActivity(sessionActivity)
             .build()
-        startQueuePersistence(graph.queuePersistence, resolver, player)
+        startQueuePersistence(graph.queuePersistence, player)
         setMediaNotificationProvider(
             DefaultMediaNotificationProvider(this).apply { setSmallIcon(R.drawable.ic_notification) },
         )
@@ -155,7 +149,7 @@ class PlaybackService : MediaSessionService() {
         super.onDestroy()
     }
 
-    private fun startQueuePersistence(persistence: QueuePersistence, resolver: TrackResolver, player: Player) {
+    private fun startQueuePersistence(persistence: QueuePersistence, player: Player) {
         CoroutineScope(Dispatchers.IO + SupervisorJob()).launch {
             for (snapshot in queueSaves) {
                 try {
@@ -166,28 +160,14 @@ class PlaybackService : MediaSessionService() {
                 }
             }
         }
-        restoredQueue = scope.async {
-            try {
-                persistence.restore(resolver)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.w(QUEUE_TAG, "Reading the saved queue failed", e)
-                null
-            }
-        }
         scope.launch {
-            val restored = restoredQueue.await()
-            // A user who started something before the load finished keeps what they started.
-            if (restored != null && player.mediaItemCount == 0) {
-                applyModes(player, restored)
-                player.setMediaItems(restored.items.mediaItems, restored.items.startIndex, restored.items.startPositionMs)
-            }
-            queueRestoreSettled = true
+            // A queue a controller started before the load finished has not been saved yet.
+            if (queueStartup.restoreInto(player)) scheduleQueueSave()
         }
         player.addListener(
             object : Player.Listener {
                 override fun onEvents(player: Player, events: Player.Events) {
+                    queueStartup.onEvents(player, events)
                     // Pausing, stopping, a new current item, a seek, an edit of the queue, shuffle or repeat.
                     val changed = events.containsAny(
                         Player.EVENT_MEDIA_ITEM_TRANSITION,
@@ -204,41 +184,17 @@ class PlaybackService : MediaSessionService() {
     }
 
     private fun scheduleQueueSave() {
-        if (!queueRestoreSettled) return
         saveJob?.cancel()
         saveJob = scope.launch {
             delay(SAVE_DEBOUNCE_MS)
-            session?.let { queueSaves.trySend(snapshotOf(it.player)) }
+            session?.let { queueStartup.snapshotToSave(it.player) }?.let { queueSaves.trySend(it) }
         }
     }
 
     /** Saves without waiting for the debounce. */
     private fun saveQueueNow() {
         saveJob?.cancel()
-        if (queueRestoreSettled) session?.let { queueSaves.trySend(snapshotOf(it.player)) }
-    }
-
-    private fun snapshotOf(player: Player) = QueueSnapshot(
-        paths = List(player.mediaItemCount) { player.getMediaItemAt(it).mediaId },
-        index = player.currentMediaItemIndex,
-        // An ended queue would resume at its last millisecond, which ends it again at once.
-        positionMs = if (player.playbackState == Player.STATE_ENDED) 0 else player.currentPosition,
-        shuffle = player.shuffleModeEnabled,
-        repeat = when (player.repeatMode) {
-            Player.REPEAT_MODE_ALL -> RepeatMode.ALL
-            Player.REPEAT_MODE_ONE -> RepeatMode.ONE
-            else -> RepeatMode.OFF
-        },
-    )
-
-    // The restored items carry neither mode, so they are set on the player beside them.
-    private fun applyModes(player: Player, restored: RestoredQueue) {
-        player.shuffleModeEnabled = restored.shuffle
-        player.repeatMode = when (restored.repeat) {
-            RepeatMode.ALL -> Player.REPEAT_MODE_ALL
-            RepeatMode.ONE -> Player.REPEAT_MODE_ONE
-            RepeatMode.OFF -> Player.REPEAT_MODE_OFF
-        }
+        session?.let { queueStartup.snapshotToSave(it.player) }?.let { queueSaves.trySend(it) }
     }
 
     /** Sends every item a controller adds through [resolver], which drops what it does not know. */
@@ -248,6 +204,7 @@ class PlaybackService : MediaSessionService() {
             controller: MediaSession.ControllerInfo,
             mediaItems: List<MediaItem>,
         ): ListenableFuture<List<MediaItem>> = scope.future {
+            queueStartup.onControllerQueueRequest()
             resolver.resolve(mediaItems.map { it.mediaId }).also { resolved ->
                 // A request whose items were all dropped is rejected, not an empty success.
                 require(resolved.isNotEmpty() || mediaItems.isEmpty()) { NONE_KNOWN }
@@ -261,6 +218,7 @@ class PlaybackService : MediaSessionService() {
             startIndex: Int,
             startPositionMs: Long,
         ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> = scope.future {
+            queueStartup.onControllerQueueRequest()
             val ids = mediaItems.map { it.mediaId }
             val resolved = resolver.resolve(ids)
             require(resolved.isNotEmpty() || ids.isEmpty()) { NONE_KNOWN }
@@ -273,11 +231,8 @@ class PlaybackService : MediaSessionService() {
             mediaSession: MediaSession,
             controller: MediaSession.ControllerInfo,
             isForPlayback: Boolean,
-        ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> = scope.future {
-            val restored = checkNotNull(restoredQueue.await()) { "No saved queue to resume" }
-            applyModes(mediaSession.player, restored)
-            restored.items
-        }
+        ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> =
+            scope.future { queueStartup.resume(mediaSession.player, isForPlayback) }
     }
 
     private companion object {
