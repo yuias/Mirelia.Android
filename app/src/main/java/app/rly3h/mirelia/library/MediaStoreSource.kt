@@ -20,8 +20,9 @@ data class DiscoveredFile(
 
 /** Reads the audio files MediaStore indexes. Queries block, so call them off the main thread. */
 class MediaStoreSource(private val resolver: ContentResolver) {
-    fun queryAll(): List<DiscoveredFile> =
-        resolver.query(COLLECTION, PROJECTION, BASE_SELECTION, null, null)?.use(::readFiles).orEmpty()
+    /** Every audio file, or null when MediaStore returns no cursor; that is no answer, not an empty library. */
+    fun queryAll(): List<DiscoveredFile>? =
+        resolver.query(COLLECTION, PROJECTION, BASE_SELECTION, null, null)?.use(::readFiles)
 
     /** The files whose path is exactly one of [paths]; unknown paths are absent from the result. */
     fun findByPaths(paths: Collection<String>): List<DiscoveredFile> =

@@ -1,13 +1,36 @@
 package app.rly3h.mirelia.library
 
+import android.content.ContentProvider
+import android.content.ContentValues
+import android.content.Context
+import android.database.Cursor
 import android.database.MatrixCursor
+import android.net.Uri
 import android.provider.MediaStore
+import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+
+/** A provider that answers every query with no cursor, as a provider that is not ready does. */
+class NoCursorProvider : ContentProvider() {
+    override fun onCreate() = true
+
+    override fun query(uri: Uri, projection: Array<out String>?, selection: String?, args: Array<out String>?, order: String?): Cursor? = null
+
+    override fun getType(uri: Uri): String? = null
+
+    override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+
+    override fun delete(uri: Uri, selection: String?, args: Array<out String>?) = 0
+
+    override fun update(uri: Uri, values: ContentValues?, selection: String?, args: Array<out String>?) = 0
+}
 
 @RunWith(RobolectricTestRunner::class)
 class MediaStoreSourceTest {
@@ -21,6 +44,14 @@ class MediaStoreSourceTest {
             MediaStore.Audio.Media.TITLE,
         ),
     ).also { c -> rows.forEach { c.addRow(it) } }
+
+    @Test
+    fun missingCursorIsNoAnswer() {
+        Robolectric.setupContentProvider(NoCursorProvider::class.java, "media")
+        val resolver = ApplicationProvider.getApplicationContext<Context>().contentResolver
+
+        assertNull(MediaStoreSource(resolver).queryAll())
+    }
 
     @Test
     fun readsPathMtimeSizeFromCursor() {

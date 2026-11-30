@@ -3,6 +3,8 @@ package app.rly3h.mirelia.library
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.os.Environment
+import android.os.storage.StorageManager
 import android.provider.MediaStore
 import androidx.core.content.ContextCompat
 import app.rly3h.mirelia.library.db.TrackDao
@@ -19,6 +21,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.io.File
 
 /** Reads one file's tags; null when the file cannot be read. Blocks, so call it off the main thread. */
 internal fun interface TagReader {
@@ -36,7 +39,16 @@ internal interface DiscoverySource {
     /** A value per storage volume that changes whenever that volume's media changes. */
     fun generations(): Map<String, Long>
 
-    fun queryAll(): List<DiscoveredFile>
+    /** Every indexed audio file, or null when the source gives no answer, which must not be taken for an empty library. */
+    fun queryAll(): List<DiscoveredFile>?
+
+    /**
+     * Whether the indexed file at [path] is certainly gone: it lies on a mounted volume that is
+     * one of [listedVolumes] (this scan's volume names), and the file no longer exists. A file
+     * that is merely not listed, as when a volume is ejected or MediaStore rebuilds its index,
+     * is not gone, and deleting its row would also delete it from every playlist.
+     */
+    fun isGone(path: String, listedVolumes: Set<String>): Boolean
 }
 
 /** MediaStore as the discovery source. */
@@ -50,7 +62,17 @@ internal class MediaStoreDiscovery(private val context: Context) : DiscoverySour
     override fun generations(): Map<String, Long> =
         MediaStore.getExternalVolumeNames(context).associateWith { MediaStore.getGeneration(context, it) }
 
-    override fun queryAll(): List<DiscoveredFile> = source.queryAll()
+    override fun queryAll(): List<DiscoveredFile>? = source.queryAll()
+
+    override fun isGone(path: String, listedVolumes: Set<String>): Boolean {
+        val volumes = context.getSystemService(StorageManager::class.java).storageVolumes
+        val onListedVolume = volumes.any { volume ->
+            volume.state == Environment.MEDIA_MOUNTED &&
+                volume.mediaStoreVolumeName in listedVolumes &&
+                volume.directory?.let { path.startsWith(it.path + "/") } == true
+        }
+        return onListedVolume && !File(path).exists()
+    }
 }
 
 /**
@@ -91,12 +113,14 @@ internal class LibraryScanner(
     }
 
     private suspend fun execute(generations: Map<String, Long>, reread: Set<String>) {
-        val discovered = withContext(readDispatcher) { source.queryAll() }
+        // Without an answer nothing is changed, and the generations stay unstored so the next scan runs.
+        val discovered = withContext(readDispatcher) { source.queryAll() } ?: return
         val existing = dao.fileKeys().associate { it.path to FileKey(it.mtimeSec, it.sizeBytes) }
         val plan = ScanPlanner.plan(existing, discovered, reread)
         val hintTld = settings.charsetHint.first().resolveTld()
 
-        if (plan.toDelete.isNotEmpty()) dao.deleteByPaths(plan.toDelete)
+        val gone = withContext(readDispatcher) { plan.toDelete.filter { source.isGone(it, generations.keys) } }
+        if (gone.isNotEmpty()) dao.deleteByPaths(gone)
         for (batch in plan.toRead.chunked(BATCH_SIZE)) {
             val entities = coroutineScope {
                 batch.map { file -> async(readDispatcher) { toEntity(file, tags.read(file.path, hintTld)) } }.awaitAll()

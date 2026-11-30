@@ -9,6 +9,7 @@ import app.rly3h.mirelia.library.db.TrackDao
 import app.rly3h.mirelia.library.db.TrackEntity
 import app.rly3h.mirelia.library.db.albumKey
 import app.rly3h.mirelia.library.db.artistKey
+import app.rly3h.mirelia.playlist.PlaylistRepository
 import app.rly3h.mirelia.settings.CharsetHint
 import app.rly3h.mirelia.settings.SettingsStore
 import kotlinx.coroutines.CoroutineScope
@@ -91,10 +92,14 @@ class LibraryScannerTest {
     private lateinit var dao: TrackDao
     private lateinit var settings: SettingsStore
 
-    private var discovered = emptyList<DiscoveredFile>()
+    private var discovered: List<DiscoveredFile>? = emptyList()
     private var generations = mapOf("external_primary" to 1L)
     private var queries = 0
     private var canRead = true
+
+    // Paths under /sd/ are on the removable volume "sd"; every other path is on the primary one.
+    private var mountedVolumes = setOf("external_primary", "sd")
+    private val onDisk = mutableSetOf<String>()
 
     private val tagsByPath = HashMap<String, TagResult?>()
     private val reads = ArrayList<Pair<String, String?>>()
@@ -104,9 +109,14 @@ class LibraryScannerTest {
 
         override fun generations() = generations
 
-        override fun queryAll(): List<DiscoveredFile> {
+        override fun queryAll(): List<DiscoveredFile>? {
             queries++
             return discovered
+        }
+
+        override fun isGone(path: String, listedVolumes: Set<String>): Boolean {
+            val volume = if (path.startsWith("/sd/")) "sd" else "external_primary"
+            return volume in listedVolumes && volume in mountedVolumes && path !in onDisk
         }
     }
     private val reader = TagReader { path, hint ->
@@ -194,6 +204,59 @@ class LibraryScannerTest {
         scanner().scan(force = true)
 
         assertEquals(setOf("/m/a.flac"), tracks().keys)
+    }
+
+    @Test
+    fun unlistedFilesOnAbsentOrUnmountedVolumesKeepTheirRows() = runBlocking {
+        val repository = PlaylistRepository(db.playlistDao())
+        discovered = listOf(file("/m/a.flac", mediaStoreId = 1), file("/sd/b.flac", mediaStoreId = 2))
+        generations = mapOf("external_primary" to 1L, "sd" to 1L)
+        scanner().scan(force = true)
+        val playlist = repository.create("Mix", listOf(tracks().getValue("/sd/b.flac").id))
+        val bId = tracks().getValue("/sd/b.flac").id
+
+        // The volume was ejected: it left the volume names, so its files are not listed.
+        discovered = listOf(file("/m/a.flac", mediaStoreId = 1))
+        generations = mapOf("external_primary" to 2L)
+        scanner().scan(force = true)
+        assertEquals(setOf("/m/a.flac", "/sd/b.flac"), tracks().keys)
+        assertEquals(listOf(bId), repository.tracks(playlist).first().map { it.id })
+
+        // The volume is listed but not mounted.
+        generations = mapOf("external_primary" to 3L, "sd" to 3L)
+        mountedVolumes = setOf("external_primary")
+        scanner().scan(force = true)
+        assertEquals(setOf("/m/a.flac", "/sd/b.flac"), tracks().keys)
+
+        // The volume is mounted and listed, but the file is still on disk: MediaStore only misses it.
+        mountedVolumes = setOf("external_primary", "sd")
+        onDisk += "/sd/b.flac"
+        scanner().scan(force = true)
+        assertEquals(setOf("/m/a.flac", "/sd/b.flac"), tracks().keys)
+
+        // The volume is mounted and listed and the file is gone.
+        onDisk.clear()
+        scanner().scan(force = true)
+        assertEquals(setOf("/m/a.flac"), tracks().keys)
+        assertEquals(emptyList<Long>(), repository.tracks(playlist).first().map { it.id })
+    }
+
+    @Test
+    fun noAnswerFromTheSourceChangesNothing() = runBlocking {
+        discovered = listOf(file("/m/a.flac"), file("/m/b.flac"))
+        scanner().scan(force = true)
+        val before = tracks()
+        val storedGenerations = settings.mediaGenerations()
+
+        discovered = null
+        generations = mapOf("external_primary" to 2L)
+        reads.clear()
+        scanner().scan(force = true)
+        scanner().rereadLegacyRows()
+
+        assertEquals(before, tracks())
+        assertEquals(storedGenerations, settings.mediaGenerations())
+        assertEquals(0, reads.size)
     }
 
     @Test
