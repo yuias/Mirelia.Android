@@ -22,6 +22,7 @@ data class SongItem(
     val trackNumber: Int?,
     val discNumber: Int?,
     val artworkPath: String?,
+    val year: Int? = null,
 )
 
 /** One album. [artworkPath] is the path of its first track that has artwork, if any. */
@@ -72,6 +73,7 @@ class LibraryRepository(private val dao: TrackDao) {
         trackNumber = track.trackNumber,
         discNumber = track.discNumber,
         artworkPath = track.path.takeIf { track.hasArtwork },
+        year = track.year,
     )
 
     private fun albumItem(row: AlbumRow) = AlbumItem(

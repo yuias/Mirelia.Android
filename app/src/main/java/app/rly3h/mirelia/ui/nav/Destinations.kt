@@ -3,28 +3,25 @@ package app.rly3h.mirelia.ui.nav
 import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LargeFlexibleTopAppBar
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.navigation3.runtime.NavKey
 import androidx.navigation3.runtime.entryProvider
 import app.rly3h.mirelia.R
+import app.rly3h.mirelia.ui.albums.AlbumDetailRoute
+import app.rly3h.mirelia.ui.albums.AlbumsRoute
+import app.rly3h.mirelia.ui.artists.ArtistDetailRoute
+import app.rly3h.mirelia.ui.artists.ArtistsRoute
+import app.rly3h.mirelia.ui.components.PlayPaths
+import app.rly3h.mirelia.ui.components.TabScaffold
+import app.rly3h.mirelia.ui.songs.SongsRoute
 import kotlinx.serialization.Serializable
 
 @Serializable data object Songs : NavKey
@@ -60,29 +57,40 @@ fun tabTag(tab: Tab) = "tab:${tab.name}"
 fun screenTag(key: NavKey): String = "screen:${key::class.simpleName}"
 
 /**
- * The content of every destination. The tab and detail screens are empty placeholders until
- * their own screens replace them. The three tabs that list MediaStore audio show the access
- * prompt instead of their content while [audioGranted] is false. The entry content outlives
- * a single call of this function, so changing inputs are read through lambdas.
+ * The content of every destination. Songs, Albums, Artists and the album and artist details are
+ * real screens; the others are empty placeholders until their own screens replace them. The three
+ * tabs that list MediaStore audio show the access prompt instead of their content while
+ * [audioGranted] is false. [onPlay] starts playback, [onOpen] pushes a destination and [onBack]
+ * pops one. The entry content outlives a single call of this function, so changing inputs are
+ * read through lambdas.
  */
 fun mireliaEntries(
     audioGranted: () -> Boolean,
     onRequestAudio: () -> Unit,
     onOpenSettings: () -> Unit,
+    onPlay: PlayPaths,
+    onOpen: (NavKey) -> Unit,
+    onBack: () -> Unit,
 ) = entryProvider<NavKey> {
     entry<Songs> {
-        LibraryGate(audioGranted, onRequestAudio) { TabPlaceholder(R.string.tab_songs, it, onOpenSettings) }
+        LibraryGate(audioGranted, onRequestAudio) { SongsRoute(onPlay, onOpenSettings) }
     }
     entry<Albums> {
-        LibraryGate(audioGranted, onRequestAudio) { TabPlaceholder(R.string.tab_albums, it, onOpenSettings) }
+        LibraryGate(audioGranted, onRequestAudio) {
+            AlbumsRoute(onOpenAlbum = { onOpen(AlbumDetail(it)) }, onOpenSettings = onOpenSettings)
+        }
     }
     entry<Artists> {
-        LibraryGate(audioGranted, onRequestAudio) { TabPlaceholder(R.string.tab_artists, it, onOpenSettings) }
+        LibraryGate(audioGranted, onRequestAudio) {
+            ArtistsRoute(onOpenArtist = { onOpen(ArtistDetail(it)) }, onOpenSettings = onOpenSettings)
+        }
     }
     entry<Playlists> { TabPlaceholder(R.string.tab_playlists, it, onOpenSettings) }
     entry<Settings> { Placeholder(it) }
-    entry<AlbumDetail> { Placeholder(it) }
-    entry<ArtistDetail> { Placeholder(it) }
+    entry<AlbumDetail> { key -> AlbumDetailRoute(key, onPlay, onBack) }
+    entry<ArtistDetail> { key ->
+        ArtistDetailRoute(key, onPlay, onOpenAlbum = { onOpen(AlbumDetail(it)) }, onBack = onBack)
+    }
     entry<PlaylistDetail> { Placeholder(it) }
     entry<LinkedPlaylist> { Placeholder(it) }
 }
@@ -103,25 +111,8 @@ private fun Placeholder(key: NavKey) {
     Box(Modifier.fillMaxSize().testTag(screenTag(key)))
 }
 
-/** A tab screen: a large title that collapses on scroll, and the Settings action. */
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
+/** A tab screen with nothing in it yet. */
 @Composable
 private fun TabPlaceholder(@StringRes title: Int, key: NavKey, onOpenSettings: () -> Unit) {
-    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
-    Scaffold(
-        modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection).testTag(screenTag(key)),
-        topBar = {
-            LargeFlexibleTopAppBar(
-                title = { Text(stringResource(title)) },
-                actions = {
-                    IconButton(onClick = onOpenSettings) {
-                        Icon(painterResource(R.drawable.ic_settings), stringResource(R.string.settings))
-                    }
-                },
-                scrollBehavior = scrollBehavior,
-            )
-        },
-        // The shell's bottom bar already consumes the navigation-bar inset.
-        contentWindowInsets = WindowInsets(0),
-    ) { padding -> Box(Modifier.padding(padding).fillMaxSize()) }
+    TabScaffold(title, key, onOpenSettings) { padding -> Box(Modifier.padding(padding).fillMaxSize()) }
 }

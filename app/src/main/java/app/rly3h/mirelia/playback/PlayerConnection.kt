@@ -96,9 +96,14 @@ class PlayerConnection(private val context: Context) {
         _state.value = PlayerUiState()
     }
 
-    /** Replaces the queue with [paths] (absolute file paths; the service validates them) and plays [index]. */
-    fun playPaths(paths: List<String>, index: Int) {
+    /**
+     * Replaces the queue with [paths] (absolute file paths; the service validates them) and plays
+     * [index]. Shuffle mode is set to [shuffle] first, so the new queue is ordered under it with
+     * [index] first.
+     */
+    fun playPaths(paths: List<String>, index: Int, shuffle: Boolean = false) {
         val player = controller ?: return
+        player.shuffleModeEnabled = shuffle
         player.setMediaItems(paths.map { MediaItem.Builder().setMediaId(it).build() }, index, C.TIME_UNSET)
         player.prepare()
         player.play()

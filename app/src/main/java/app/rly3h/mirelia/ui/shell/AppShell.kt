@@ -46,9 +46,11 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.navigation3.rememberViewModelStoreNavEntryDecorator
 import androidx.navigation3.runtime.NavBackStack
 import androidx.navigation3.runtime.NavKey
 import androidx.navigation3.runtime.rememberNavBackStack
+import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.ui.NavDisplay
 import androidx.navigationevent.NavigationEventInfo
 import androidx.navigationevent.NavigationEventTransitionState
@@ -58,6 +60,7 @@ import app.rly3h.mirelia.MireliaApplication
 import app.rly3h.mirelia.R
 import app.rly3h.mirelia.playback.PlayerConnection
 import app.rly3h.mirelia.playback.PlayerUiState
+import app.rly3h.mirelia.ui.components.PlayPaths
 import app.rly3h.mirelia.ui.nav.Settings
 import app.rly3h.mirelia.ui.nav.Songs
 import app.rly3h.mirelia.ui.nav.Tab
@@ -117,6 +120,7 @@ fun AppShellRoute(connection: PlayerConnection) {
         },
         onTogglePlay = connection::togglePlay,
         onNext = connection::next,
+        onPlay = connection::playPaths,
     )
 }
 
@@ -133,6 +137,7 @@ fun AppShell(
     onTogglePlay: () -> Unit,
     onNext: () -> Unit,
     modifier: Modifier = Modifier,
+    onPlay: PlayPaths = { _, _, _ -> },
     backStack: NavBackStack<NavKey> = rememberNavBackStack(Songs),
 ) {
     var expanded by rememberSaveable { mutableStateOf(false) }
@@ -142,6 +147,7 @@ fun AppShell(
     // NavDisplay keeps the entry content from its first composition, so it reads these lazily.
     val audioGrantedNow by rememberUpdatedState(audioGranted)
     val onRequestAudioNow by rememberUpdatedState(onRequestAudio)
+    val onPlayNow by rememberUpdatedState(onPlay)
     val backState = rememberNavigationEventState(NavigationEventInfo.None)
     Box(modifier.fillMaxSize()) {
         Scaffold(
@@ -184,10 +190,17 @@ fun AppShell(
                 NavDisplay(
                     backStack = backStack,
                     onBack = { backStack.removeLastOrNull() },
+                    entryDecorators = listOf(
+                        rememberSaveableStateHolderNavEntryDecorator(),
+                        rememberViewModelStoreNavEntryDecorator(),
+                    ),
                     entryProvider = mireliaEntries(
                         audioGranted = { audioGrantedNow },
                         onRequestAudio = { onRequestAudioNow() },
                         onOpenSettings = { if (backStack.lastOrNull() != Settings) backStack.add(Settings) },
+                        onPlay = { paths, index, shuffle -> onPlayNow(paths, index, shuffle) },
+                        onOpen = { key -> if (backStack.lastOrNull() != key) backStack.add(key) },
+                        onBack = { backStack.removeLastOrNull() },
                     ),
                 )
             }
