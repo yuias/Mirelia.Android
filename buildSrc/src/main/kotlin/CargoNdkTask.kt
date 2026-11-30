@@ -91,7 +91,7 @@ abstract class CargoNdkTask : DefaultTask() {
         val binDir = cargoBinDir.get()
         execOperations.exec {
             workingDir = workspaceDir.get().asFile
-            executable = "$binDir/cargo"
+            executable = java.io.File(binDir, "cargo").takeIf { it.exists() }?.path ?: "cargo"
             args(args)
             environment("ANDROID_NDK_HOME", ndkDirectory.get().asFile.absolutePath)
             environment("PATH", binDir + java.io.File.pathSeparator + System.getenv("PATH").orEmpty())

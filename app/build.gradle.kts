@@ -43,8 +43,11 @@ val nativeWorkspace = rootProject.layout.projectDirectory.dir("native")
 val cargoBin = providers.environmentVariable("CARGO_HOME")
     .orElse(providers.systemProperty("user.home").map { "$it/.cargo" })
     .map { "$it/bin" }
-val rustcVersionOutput = providers.exec { commandLine("${cargoBin.get()}/rustc", "-vV") }
-    .standardOutput.asText
+// Falls back to PATH for Rust installs outside rustup's default location.
+val rustcVersionOutput = providers.exec {
+    val rustc = file("${cargoBin.get()}/rustc")
+    commandLine(if (rustc.exists()) rustc.path else "rustc", "-vV")
+}.standardOutput.asText
 androidComponents {
     onVariants { variant ->
         val cargoTask = tasks.register<CargoNdkTask>(
