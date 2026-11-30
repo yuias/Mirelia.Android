@@ -28,7 +28,7 @@ interface DocumentAccess {
     /** The display name of a document or tree, or null when it cannot be queried. */
     fun displayName(uri: String): String?
 
-    /** The files directly inside a tree, without folders. Throws [IOException] when the tree cannot be listed. */
+    /** The playlist files (`.m3u`, `.m3u8`) directly inside a tree, without folders. Throws [IOException] when the tree cannot be listed. */
     fun children(treeUri: String): List<DocumentChild>
 
     /** Whether the app still holds a persisted read permission for [uri]. */
@@ -90,14 +90,13 @@ class M3uSources(
      * be queried, and then nothing is stored.
      */
     suspend fun add(uri: String, isTree: Boolean): Long? = withContext(Dispatchers.IO) {
+        // The name is read under the picker's temporary grant, before a permission is taken. A
+        // URI that cannot be queried then never takes a grant, and a link that already exists
+        // keeps the one it has.
+        val name = access.displayName(uri) ?: return@withContext null
         try {
             access.takePermission(uri)
         } catch (_: SecurityException) {
-            return@withContext null
-        }
-        val name = access.displayName(uri)
-        if (name == null) {
-            access.releasePermission(uri)
             return@withContext null
         }
         sourceDao.add(uri, isTree, name)
@@ -117,7 +116,6 @@ class M3uSources(
         if (source.isTree) {
             try {
                 val children = access.children(source.uri)
-                    .filter { it.displayName.hasM3uExtension() }
                     .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.displayName })
                 linked.copy(available = true, children = children)
             } catch (_: IOException) {
@@ -209,10 +207,10 @@ class M3uSources(
             while (end > 0 && this[end - 1] != '\n'.code.toByte() && this[end - 1] != '\r'.code.toByte()) end--
             return copyOf(end)
         }
-
-        private fun String.hasM3uExtension() = endsWith(".m3u", ignoreCase = true) || endsWith(".m3u8", ignoreCase = true)
     }
 }
+
+internal fun String.hasM3uExtension() = endsWith(".m3u", ignoreCase = true) || endsWith(".m3u8", ignoreCase = true)
 
 /** The name of a playlist file without its `.m3u` or `.m3u8` extension; the whole name if nothing is left. */
 fun playlistNameOf(fileName: String): String {

@@ -125,14 +125,20 @@ class M3uResolverTest {
             "Solo.mp3",
         )
         assertEquals(listOf(library[0], library[6], library[4]), result.resolved)
-        // A single name is too weak to match, and the tail must stay unique.
+        // A single name is too weak to match.
         assertEquals(listOf(4, 5), result.unresolved.map { it.lineNumber })
-        val ambiguous = resolve("X/Dup.mp3", "Music/Dup.mp3")
-        assertTrue(ambiguous.resolved.isEmpty())
     }
 
     @Test
-    fun unresolvedKeepsLineNumberAndRawText() {
+    fun ambiguousTailUnresolved() {
+        // Two library files end in "Dup.mp3", so neither tail names a single file.
+        val ambiguous = resolve("X/Dup.mp3", "Music/Dup.mp3")
+        assertTrue(ambiguous.resolved.isEmpty())
+        assertEquals(listOf(1, 2), ambiguous.unresolved.map { it.lineNumber })
+    }
+
+    @Test
+    fun unresolvedReportedWithLineNumbers() {
         val entries = listOf(
             M3uEntry("/storage/emulated/0/Music/Artist/Album/01 Song.flac", null, null, 2),
             M3uEntry("missing.mp3", "t", 3, 5),

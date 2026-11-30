@@ -17,8 +17,8 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -83,10 +83,21 @@ class PlaylistDetailViewModel(private val id: Long, private val repository: Play
 class LinkedSourcesViewModel(private val sources: M3uSources) : ViewModel() {
     private val refreshes = MutableStateFlow(0)
 
-    /** Every source with its availability. It is checked again on [refresh] and when the links change. */
+    /**
+     * Every source with its availability. It is checked again on [refresh] and when the links
+     * change. The rows come first, taken as available, and each row is replaced as its check
+     * finishes, so a slow provider does not hold back the list.
+     */
     @OptIn(ExperimentalCoroutinesApi::class)
     val linked: StateFlow<List<LinkedSource>> = combine(sources.sources, refreshes) { list, _ -> list }
-        .mapLatest { list -> list.map { sources.inspect(it) } }
+        .transformLatest { list ->
+            val rows = list.map { LinkedSource(it.id, it.uri, it.isTree, it.displayName, available = true) }.toMutableList()
+            emit(rows.toList())
+            list.forEachIndexed { index, source ->
+                rows[index] = sources.inspect(source)
+                emit(rows.toList())
+            }
+        }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
 
     /** Reads folders and checks files again, for when the screen is opened. */

@@ -174,12 +174,14 @@ class M3uSourcesTest {
     fun addPersistsPermissionAndKeepsOneRowPerUri() {
         access.files[listUri] = ByteArray(0)
         access.names[listUri] = "list.m3u8"
+        access.temporaryGrants += listUri
 
         val first = runBlocking { sources.add(listUri, isTree = false) }!!
         val again = runBlocking { sources.add(listUri, isTree = false) }
 
         assertEquals(first, again)
         assertTrue(listUri in access.permissions)
+        assertEquals(emptyList<String>(), access.released)
         val rows = runBlocking { sources.sources.first() }
         assertEquals(listOf("list.m3u8"), rows.map { it.displayName })
     }
@@ -191,6 +193,24 @@ class M3uSourcesTest {
 
         assertNull(runBlocking { sources.add(listUri, isTree = false) })
         assertTrue(runBlocking { sources.sources.first() }.isEmpty())
+    }
+
+    @Test
+    fun addOfAnUnqueryableUriTakesNoPermissionAndKeepsAnExistingOne() {
+        access.addFile(listUri, "list.m3u8", ByteArray(0))
+        val id = runBlocking { sources.add(listUri, isTree = false) }!!
+
+        // The provider cannot name the document any more, as when the picker was cancelled halfway.
+        access.names.remove(listUri)
+        assertNull(runBlocking { sources.add(listUri, isTree = false) })
+        assertEquals(emptyList<String>(), access.released)
+        assertTrue(listUri in access.permissions)
+        assertEquals(listOf(id), runBlocking { sources.sources.first() }.map { it.id })
+
+        val other = "$authority/document/other"
+        access.temporaryGrants += other
+        assertNull(runBlocking { sources.add(other, isTree = false) })
+        assertFalse(other in access.permissions)
     }
 
     @Test
@@ -213,7 +233,7 @@ class M3uSourcesTest {
             DocumentChild("$tree/document/a", "A.m3u8"),
         )
         access.names[tree] = "Lists"
-        access.permissions += tree
+        access.temporaryGrants += tree
         val entity = runBlocking { sources.source(runBlocking { sources.add(tree, isTree = true) }!!) }!!
 
         val linked = runBlocking { sources.inspect(entity) }

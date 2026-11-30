@@ -8,7 +8,11 @@ import android.provider.DocumentsContract
 import java.io.FileNotFoundException
 import java.io.IOException
 
-/** [DocumentAccess] over the content resolver. A provider that fails in an unexpected way is reported as unreadable. */
+/**
+ * [DocumentAccess] over the content resolver. This class is the trust boundary to document
+ * providers, which run in other apps: whatever runtime exception one delivers across binder
+ * (not only a lost permission or a bad URI) is reported as unreadable instead of reaching callers.
+ */
 class SafDocumentAccess(private val context: Context) : DocumentAccess {
     private val resolver: ContentResolver get() = context.contentResolver
 
@@ -28,9 +32,7 @@ class SafDocumentAccess(private val context: Context) : DocumentAccess {
         resolver.query(document, arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)?.use {
             if (it.moveToFirst()) it.getString(0) else null
         }
-    } catch (_: SecurityException) {
-        null
-    } catch (_: IllegalArgumentException) {
+    } catch (_: RuntimeException) {
         null
     }
 
@@ -47,7 +49,7 @@ class SafDocumentAccess(private val context: Context) : DocumentAccess {
             buildList {
                 while (it.moveToNext()) {
                     val name = it.getString(1) ?: continue
-                    if (it.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR) continue
+                    if (!name.hasM3uExtension() || it.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR) continue
                     add(DocumentChild(DocumentsContract.buildDocumentUriUsingTree(tree, it.getString(0)).toString(), name))
                 }
             }
@@ -68,12 +70,15 @@ class SafDocumentAccess(private val context: Context) : DocumentAccess {
         }
     }
 
-    // A revoked grant is a SecurityException and a malformed URI an IllegalArgumentException.
+    // A revoked grant is a SecurityException and a malformed URI an IllegalArgumentException;
+    // any other runtime exception is a provider failing in its own way.
     private inline fun <T> ioFailures(block: () -> T): T = try {
         block()
     } catch (e: SecurityException) {
         throw IOException("Permission lost", e)
     } catch (e: IllegalArgumentException) {
         throw IOException("Invalid document", e)
+    } catch (e: RuntimeException) {
+        throw IOException("Document provider failed", e)
     }
 }
