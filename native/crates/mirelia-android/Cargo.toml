@@ -10,4 +10,5 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 mirelia-audio.workspace = true
+mirelia-out-aaudio = { path = "../mirelia-out-aaudio" }
 jni.workspace = true

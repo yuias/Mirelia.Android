@@ -1,13 +1,18 @@
 //! JNI bindings for the Mirelia Android app (`libmirelia_android.so`).
 
+mod engine_jni;
+
 use std::ffi::c_void;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::OnceLock;
 
-use jni::JavaVM;
-use jni::sys::{JNI_VERSION_1_6, jint};
+use jni::ids::JStaticMethodID;
+use jni::objects::JClass;
+use jni::refs::Global;
+use jni::signature::{Primitive, ReturnType};
+use jni::sys::{JNI_ERR, JNI_VERSION_1_6, jint};
+use jni::{JavaVM, jni_sig, jni_str};
 use mirelia_audio::{EngineConfig, EngineError};
-
-static JVM: OnceLock<JavaVM> = OnceLock::new();
 
 /// Result code returned by every JNI export: 0 means success.
 pub const OK: i32 = 0;
@@ -35,11 +40,55 @@ pub fn engine_config() -> EngineConfig {
     EngineConfig {
         target_latency_ms: 0,
         decode_ahead_ms: 2000,
+        // Only consulted when `open_device` gets a fixed `desired` format. This crate always
+        // passes `None`, so the output follows each source and the engine never resamples.
+        // The value is irrelevant here.
         allow_resample: true,
-        // Output is never dithered: dither only applies to float-to-int conversion,
-        // and the engine renders float.
+        // The engine only passes this flag to backends. This backend converts to integer
+        // without dither, which is exact for 16/24-bit sources, and `Off` records that. The
+        // upstream default is `Always`, so the field is set explicitly.
         dither: mirelia_audio::DitherMode::Off,
     }
+}
+
+/// The class and method `onNativeWake` is called through. Cached in `JNI_OnLoad` because
+/// `FindClass` from a natively attached thread uses the system class loader and cannot see
+/// app classes.
+struct WakeTarget {
+    class: Global<JClass<'static>>,
+    method: JStaticMethodID,
+}
+
+static WAKE_TARGET: OnceLock<WakeTarget> = OnceLock::new();
+
+/// Calls `NativeEngine.onNativeWake()` from the current thread.
+///
+/// Runs on an AAudio error-callback thread, while the engine thread may be inside a stream
+/// drop that waits for this very callback to return. So this must not take the engine mutex
+/// or any other lock, and does nothing but the JNI call.
+pub(crate) fn wake_native() {
+    // A panic must not unwind into the C callback that called us.
+    let _ = catch_unwind(|| {
+        let (Some(target), Ok(vm)) = (WAKE_TARGET.get(), JavaVM::singleton()) else {
+            return;
+        };
+        // Attaches the thread permanently if it is not attached yet. jni detaches a thread
+        // only when it made the attachment, at thread exit. A pending exception is cleared
+        // by the attach call and comes back as an error that is ignored here.
+        let _ = vm.attach_current_thread(|env| -> jni::errors::Result<()> {
+            // SAFETY: `method` was looked up on `class` with signature `()V` in `JNI_OnLoad`,
+            // and the call passes no arguments.
+            unsafe {
+                env.call_static_method_unchecked(
+                    &target.class,
+                    target.method,
+                    ReturnType::Primitive(Primitive::Void),
+                    &[],
+                )?;
+            }
+            Ok(())
+        });
+    });
 }
 
 /// Called by the runtime when `System.loadLibrary` loads this library.
@@ -54,8 +103,24 @@ pub unsafe extern "system" fn JNI_OnLoad(
 ) -> jint {
     // SAFETY: the runtime passes a valid, non-null JavaVM that supports JNI 1.6.
     let vm = unsafe { JavaVM::from_raw(vm) };
-    let _ = JVM.set(vm);
-    JNI_VERSION_1_6
+    // Still on the loader thread here, so `FindClass` resolves app classes.
+    let cached = catch_unwind(AssertUnwindSafe(|| {
+        vm.attach_current_thread(|env| -> jni::errors::Result<WakeTarget> {
+            let class = env.find_class(jni_str!("app/rly3h/mirelia/engine/NativeEngine"))?;
+            let method =
+                env.get_static_method_id(&class, jni_str!("onNativeWake"), jni_sig!(() -> void))?;
+            let class = env.new_global_ref(class)?;
+            Ok(WakeTarget { class, method })
+        })
+    }));
+    match cached {
+        Ok(Ok(target)) => {
+            let _ = WAKE_TARGET.set(target);
+            JNI_VERSION_1_6
+        }
+        // Without the wake target a device loss would never reach Kotlin, so fail the load.
+        _ => JNI_ERR,
+    }
 }
 
 #[cfg(test)]
