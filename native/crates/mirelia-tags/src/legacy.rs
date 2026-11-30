@@ -40,6 +40,16 @@ pub fn decode_legacy(
     fields: &[&[u8]],
     hint_tld: Option<&str>,
 ) -> (Vec<String>, Option<&'static Encoding>) {
+    let (texts, encoding, _) = decode_legacy_detail(fields, hint_tld);
+    (texts, encoding)
+}
+
+/// `decode_legacy`, plus whether it ended at the windows-1252 fallback (every guess and
+/// candidate decoded some field with errors).
+pub(crate) fn decode_legacy_detail(
+    fields: &[&[u8]],
+    hint_tld: Option<&str>,
+) -> (Vec<String>, Option<&'static Encoding>, bool) {
     // chardetng panics on upper-case, '.' and non-ASCII hints.
     let hint = hint_tld
         .map(str::to_ascii_lowercase)
@@ -50,7 +60,7 @@ pub fn decode_legacy(
             .iter()
             .map(|f| String::from_utf8_lossy(f).into_owned())
             .collect();
-        return (texts, None);
+        return (texts, None, false);
     }
 
     // Per field: a multi-byte character split across two fields would pass a check on the
@@ -60,7 +70,7 @@ pub fn decode_legacy(
             .iter()
             .map(|f| String::from_utf8_lossy(f).into_owned())
             .collect();
-        return (texts, None);
+        return (texts, None, false);
     }
 
     // ISO-2022-JP is 7-bit and all-ASCII input returned above; UTF-8 was handled above.
@@ -84,6 +94,7 @@ pub fn decode_legacy(
                 return (
                     decode_all(encoding_rs::WINDOWS_1252, fields).0,
                     Some(encoding_rs::WINDOWS_1252),
+                    true,
                 );
             }
         }
@@ -93,7 +104,11 @@ pub fn decode_legacy(
         && fields
             .iter()
             .all(|f| f.iter().all(|b| !(0x80..=0x9F).contains(b)));
-    (texts, if plain_latin1 { None } else { Some(encoding) })
+    (
+        texts,
+        if plain_latin1 { None } else { Some(encoding) },
+        false,
+    )
 }
 
 /// Bytes of a lofty ISO-8859-1 string: each char U+0000-U+00FF becomes one byte.
