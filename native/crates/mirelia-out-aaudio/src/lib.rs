@@ -38,6 +38,10 @@ mod aaudio {
         Err(OutputError::Unsupported(MESSAGE.into()))
     }
 
+    pub(super) fn probe_output(_device_id: i32) -> Result<ProbedOutput, OutputError> {
+        Err(OutputError::Unsupported(MESSAGE.into()))
+    }
+
     pub(super) fn open_stream(
         _control: &Arc<OutputControl>,
         _wake: Option<&WakeFn>,
@@ -65,6 +69,22 @@ pub struct OpenedStream {
     pub hw_channels: i32,
     pub hw_format: i32,
     pub device_id: i32,
+}
+
+/// The rates AAudio reports for the output a stream would land on, as raw values.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProbedOutput {
+    pub sample_rate: i32,
+    pub hw_sample_rate: i32,
+}
+
+/// Opens an unstarted stream on `device_id` (0 = OS routing) with the builder settings of
+/// `probe_device` and no rate, channel count or format, reads both rates and closes it.
+/// The settings match a real stream's, so the probe lands on the same output (a deep buffer
+/// where the phone has one) and its hardware rate is the rate that output runs at.
+/// A negative `device_id` gives `OutputError::DeviceLost`.
+pub fn probe_output(device_id: i32) -> Result<ProbedOutput, OutputError> {
+    aaudio::probe_output(device_id)
 }
 
 /// Shared by the JNI handle and the backend. The JNI side writes the request while the
@@ -253,6 +273,13 @@ mod tests {
         assert_eq!(control.opened(), Some(opened(96_000)));
         control.clear_if(new);
         assert_eq!(control.opened(), None);
+    }
+
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn probe_output_is_unsupported_on_host() {
+        assert!(matches!(probe_output(0), Err(OutputError::Unsupported(_))));
+        assert!(matches!(probe_output(-1), Err(OutputError::Unsupported(_))));
     }
 
     #[test]

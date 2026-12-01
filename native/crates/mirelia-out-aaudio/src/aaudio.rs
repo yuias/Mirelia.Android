@@ -20,8 +20,8 @@ use ndk_sys as sys;
 
 use crate::slot::RenderSlot;
 use crate::{
-    DropAction, OpenedStream, OutputControl, SampleFormat, WakeFn, drop_action, play_out_budget,
-    play_out_sleep, render_converted, tail_duration,
+    DropAction, OpenedStream, OutputControl, ProbedOutput, SampleFormat, WakeFn, drop_action,
+    play_out_budget, play_out_sleep, render_converted, tail_duration,
 };
 
 /// `MireliaResult` code carried by the `DeviceLost` event.
@@ -283,6 +283,19 @@ fn open_raw(
     Ok(stream)
 }
 
+/// Opens an unstarted stream with no rate, channels or format requested, applies `read` to
+/// it and closes it. The stream never starts, so nothing is rendered or heard.
+fn with_unstarted<T>(
+    device: i32,
+    read: impl FnOnce(*mut sys::AAudioStream) -> T,
+) -> Result<T, OutputError> {
+    let stream = open_raw(None, device, ptr::null_mut())?;
+    let value = read(stream);
+    // SAFETY: `stream` was just opened and is closed exactly once, after the last read.
+    unsafe { sys::AAudioStream_close(stream) };
+    Ok(value)
+}
+
 pub(super) fn probe_device(
     control: &OutputControl,
     device_id: Option<&str>,
@@ -293,22 +306,38 @@ pub(super) fn probe_device(
             .map_err(|_| OutputError::DeviceLost(format!("not an AAudio device id: {id}")))?,
         None => control.requested().1,
     };
-    let stream = open_raw(None, device, ptr::null_mut())?;
-    // SAFETY: `stream` was just opened and is closed exactly once, right after the reads.
-    let (rate, channels) = unsafe {
-        let values = (
+    // SAFETY: `with_unstarted` passes a stream that is open until the closure returns.
+    let (rate, channels) = with_unstarted(device, |stream| unsafe {
+        (
             sys::AAudioStream_getSampleRate(stream),
             sys::AAudioStream_getChannelCount(stream),
-        );
-        sys::AAudioStream_close(stream);
-        values
-    };
+        )
+    })?;
     Ok(DeviceInfo {
         id: device.to_string(),
         name: "AAudio".into(),
         is_default: device == 0,
         native_rate: u32::try_from(rate).unwrap_or(0),
         native_channels: u16::try_from(channels).unwrap_or(0),
+    })
+}
+
+pub(super) fn probe_output(device_id: i32) -> Result<ProbedOutput, OutputError> {
+    if device_id < 0 {
+        return Err(OutputError::DeviceLost(format!(
+            "not an AAudio device id: {device_id}"
+        )));
+    }
+    // SAFETY: `with_unstarted` passes a stream that is open until the closure returns.
+    let (sample_rate, hw_sample_rate) = with_unstarted(device_id, |stream| unsafe {
+        (
+            sys::AAudioStream_getSampleRate(stream),
+            sys::AAudioStream_getHardwareSampleRate(stream),
+        )
+    })?;
+    Ok(ProbedOutput {
+        sample_rate,
+        hw_sample_rate,
     })
 }
 
