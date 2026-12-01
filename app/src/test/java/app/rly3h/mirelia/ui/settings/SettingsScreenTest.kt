@@ -1,6 +1,7 @@
 package app.rly3h.mirelia.ui.settings
 
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -99,63 +100,57 @@ class SettingsScreenTest {
         val viewModel = SettingsViewModel(settings, flowOf(null), scan)
         compose.setContent {
             val state by viewModel.state.collectAsState()
-            MireliaTheme {
-                SettingsScreen(
-                    state,
-                    SettingsActions(
-                        onBack = {},
-                        onSaveRemap = viewModel::saveRemap,
-                        onDeleteRemap = viewModel::deleteRemap,
-                        onSetCharsetHint = viewModel::setCharsetHint,
-                        onRescan = viewModel::rescan,
-                        onSetUsbOutputRate = viewModel::setUsbOutputRate,
-                        onSetUsbOutputBits = viewModel::setUsbOutputBits,
-                        onSetEngineResampleOther = viewModel::setEngineResampleOther,
-                        onSetOtherOutputRate = viewModel::setOtherOutputRate,
-                    ),
-                )
-            }
+            MireliaTheme { SettingsScreen(state, viewModel.actions(onOpen = {}, onBack = {}), VERSION) }
         }
+        // The rows appear once the stores are read.
+        waitForText(string(R.string.add_remap))
         return viewModel
     }
 
-    /** The calls the output settings made, as `name(value)`. */
+    /** The calls the screen made, as `name(value)`. */
     private val calls = CopyOnWriteArrayList<String>()
 
-    private fun showState(initial: SettingsState): MutableState<SettingsState> {
+    private val recording = SettingsActions(
+        onOpen = { calls += "open(${it::class.simpleName})" },
+        onBack = {},
+        onSaveRemap = { _, _ -> },
+        onDeleteRemap = {},
+        onSetCharsetHint = {},
+        onRescan = {},
+        onSetUsbOutputRate = { calls += "usbRate($it)" },
+        onSetUsbOutputBits = { calls += "usbBits($it)" },
+        onSetEngineResampleOther = { calls += "resampleOther($it)" },
+        onSetOtherOutputRate = { calls += "otherRate($it)" },
+    )
+
+    /** Shows [screen] with [initial] and records its calls; the returned state can be changed. */
+    private fun showState(
+        initial: SettingsState,
+        screen: @Composable (SettingsState, SettingsActions) -> Unit,
+    ): MutableState<SettingsState> {
         val state = mutableStateOf(initial)
-        compose.setContent {
-            MireliaTheme {
-                SettingsScreen(
-                    state.value,
-                    SettingsActions(
-                        onBack = {},
-                        onSaveRemap = { _, _ -> },
-                        onDeleteRemap = {},
-                        onSetCharsetHint = {},
-                        onRescan = {},
-                        onSetUsbOutputRate = { calls += "usbRate($it)" },
-                        onSetUsbOutputBits = { calls += "usbBits($it)" },
-                        onSetEngineResampleOther = { calls += "resampleOther($it)" },
-                        onSetOtherOutputRate = { calls += "otherRate($it)" },
-                    ),
-                )
-            }
-        }
+        compose.setContent { MireliaTheme { screen(state.value, recording) } }
         return state
     }
 
+    private fun showTop(initial: SettingsState) =
+        showState(initial) { state, actions -> SettingsScreen(state, actions, VERSION) }
+
+    private fun showUsb(initial: SettingsState) =
+        showState(initial) { state, actions -> UsbDacSettingsScreen(state, actions) }
+
+    private fun showOther(initial: SettingsState) =
+        showState(initial) { state, actions -> OtherOutputSettingsScreen(state, actions) }
+
     // The list is lazy, so a row below the fold exists only after it is scrolled to.
-    private fun scrollTo(text: String) {
-        compose.onNode(hasScrollAction()).performScrollToNode(hasText(text))
+    private fun scrollTo(text: String, substring: Boolean = false) {
+        compose.onNode(hasScrollAction()).performScrollToNode(hasText(text, substring = substring))
     }
 
-    /** The row labelled [label] in the group under [header]: the first match after the header. */
-    private fun row(header: Int, label: Int, other: Boolean = false): SemanticsNodeInteraction {
-        scrollTo(string(header))
+    /** The row whose label is [label]; the page title is never a row label. */
+    private fun row(label: Int): SemanticsNodeInteraction {
         scrollTo(string(label))
-        val index = if (other) 1 else 0
-        return compose.onAllNodesWithText(string(label))[index]
+        return compose.onNodeWithText(string(label))
     }
 
     // The rows behind a dialog carry the same texts as its options.
@@ -251,24 +246,24 @@ class SettingsScreenTest {
 
     @Test
     fun usbPickersShowSavedValueAndAreDisabledWithoutDac() {
-        showState(SettingsState(usbDac = null, usbOutputRate = 96_000, usbOutputBits = 24))
+        showUsb(SettingsState(usbDac = null, usbOutputRate = 96_000, usbOutputBits = 24))
 
-        row(R.string.usb_dac, R.string.output_rate).assertIsNotEnabled().assert(hasText("96 kHz"))
-        row(R.string.usb_dac, R.string.bit_depth).assertIsNotEnabled().assert(hasText("24-bit"))
+        row(R.string.output_rate).assertIsNotEnabled().assert(hasText("96 kHz"))
+        row(R.string.bit_depth).assertIsNotEnabled().assert(hasText("24-bit"))
     }
 
     @Test
     fun usbPickersOfferDacValuesAndSave() {
-        showState(SettingsState(usbDac = dac, usbOutputRate = 44_100, usbOutputBits = 24))
+        showUsb(SettingsState(usbDac = dac, usbOutputRate = 44_100, usbOutputBits = 24))
 
-        row(R.string.usb_dac, R.string.output_rate).assertIsEnabled().performClick()
+        row(R.string.output_rate).assertIsEnabled().performClick()
         // The dialog title repeats the row label; the options are the rest.
         option(string(R.string.auto)).assertExists()
         option("44.1 kHz").assertExists()
         option("96 kHz").performClick()
         assertEquals(listOf("usbRate(96000)"), calls.toList())
 
-        row(R.string.usb_dac, R.string.bit_depth).performClick()
+        row(R.string.bit_depth).performClick()
         option("16-bit").assertExists()
         option("24-bit").assertExists()
         option(string(R.string.auto)).performClick()
@@ -277,23 +272,23 @@ class SettingsScreenTest {
 
     @Test
     fun unlistedSavedUsbValueShowsAuto() {
-        showState(SettingsState(usbDac = dac, usbOutputRate = 192_000, usbOutputBits = 32))
+        showUsb(SettingsState(usbDac = dac, usbOutputRate = 192_000, usbOutputBits = 32))
 
-        row(R.string.usb_dac, R.string.output_rate).assert(hasText(string(R.string.auto)))
-        row(R.string.usb_dac, R.string.bit_depth).assert(hasText(string(R.string.auto)))
+        row(R.string.output_rate).assert(hasText(string(R.string.auto)))
+        row(R.string.bit_depth).assert(hasText(string(R.string.auto)))
     }
 
     @Test
     fun otherRatePickerFollowsSwitch() {
-        val state = showState(SettingsState(engineResampleOther = false, otherOutputRate = 48_000))
+        val state = showOther(SettingsState(engineResampleOther = false, otherOutputRate = 48_000))
 
-        row(R.string.other_outputs, R.string.output_rate, other = true).assertIsNotEnabled()
+        row(R.string.output_rate).assertIsNotEnabled()
         compose.onNodeWithText(string(R.string.resample_in_app)).performClick()
         assertEquals(listOf("resampleOther(true)"), calls.toList())
 
         state.value = state.value.copy(engineResampleOther = true)
         compose.waitForIdle()
-        row(R.string.other_outputs, R.string.output_rate, other = true).assertIsEnabled().performClick()
+        row(R.string.output_rate).assertIsEnabled().performClick()
         listOf(string(R.string.auto), "44.1 kHz", "48 kHz", "88.2 kHz", "96 kHz", "176.4 kHz", "192 kHz").forEach {
             option(it).assertExists()
         }
@@ -304,17 +299,65 @@ class SettingsScreenTest {
 
     @Test
     fun noBitDepthRowForOtherOutputs() {
-        showState(SettingsState(usbDac = dac))
+        showOther(SettingsState(usbDac = dac, engineResampleOther = true))
 
-        scrollTo(string(R.string.resample_in_app))
-        val headerTop = compose.onNodeWithText(string(R.string.other_outputs)).fetchSemanticsNode().boundsInRoot.top
-        // Rows of the USB group may still be composed above the header; none may be below it.
-        compose.onAllNodesWithText(string(R.string.bit_depth)).fetchSemanticsNodes().forEach {
-            assertTrue(it.boundsInRoot.top < headerTop)
-        }
+        compose.onNodeWithText(string(R.string.resample_in_app)).assertExists()
+        compose.onNodeWithText(string(R.string.bit_depth)).assertDoesNotExist()
+    }
+
+    @Test
+    fun outputRowsSummariseTheirPagesAndOpenThem() {
+        // The unlisted 32-bit shows as Auto, as on the USB page.
+        val state = showTop(SettingsState(usbDac = dac, usbOutputRate = 96_000, usbOutputBits = 32))
+
+        row(R.string.usb_dac).assert(hasText("96 kHz · ${string(R.string.auto)}")).performClick()
+        row(R.string.other_outputs).assert(hasText(string(R.string.off)))
+        state.value = state.value.copy(engineResampleOther = true, otherOutputRate = 48_000)
+        compose.waitForIdle()
+        row(R.string.other_outputs).assert(hasText("${string(R.string.on)} · 48 kHz")).performClick()
+        row(R.string.licenses).performClick()
+        assertEquals(
+            listOf("open(UsbDacSettings)", "open(OtherOutputSettings)", "open(Licenses)"),
+            calls.toList(),
+        )
+    }
+
+    @Test
+    fun rowsWaitForTheStores() {
+        // The switch would show off and then turn on when the stored value arrives.
+        val state = showOther(SettingsState(loaded = false, engineResampleOther = true))
+
+        compose.onNodeWithText(string(R.string.other_outputs)).assertExists()
+        compose.onNodeWithText(string(R.string.resample_in_app)).assertDoesNotExist()
+        state.value = state.value.copy(loaded = true)
+        compose.waitForIdle()
+        compose.onNodeWithText(string(R.string.resample_in_app)).assertExists()
+    }
+
+    @Test
+    fun versionIsTheLastItem() {
+        showTop(SettingsState())
+
+        val text = "${string(R.string.app_name)} $VERSION"
+        scrollTo(text)
+        val versionTop = compose.onNodeWithText(text).fetchSemanticsNode().boundsInRoot.top
+        val licensesTop = compose.onNodeWithText(string(R.string.licenses)).fetchSemanticsNode().boundsInRoot.top
+        assertTrue(licensesTop < versionTop)
+    }
+
+    @Test
+    fun licensesShowEveryNoticeText() {
+        compose.setContent { MireliaTheme { LicensesRoute(onBack = {}) } }
+
+        NOTICES.forEach { (name, _) -> scrollTo(name) }
+        // From native/third_party/r8brain-free-src/LICENSE, copied by the build.
+        scrollTo("Copyright (c) 2013-2026 Aleksey Vaneev", substring = true)
+        // The file breaks the line after "to deal"; the page joins the lines of a paragraph.
+        scrollTo("to deal in the Software", substring = true)
     }
 
     private companion object {
         const val WAIT_MS = 10_000L
+        const val VERSION = "0.1.0 (abc1234)"
     }
 }

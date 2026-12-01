@@ -73,6 +73,11 @@
     <string name="auto">Auto</string>
     <string name="rate_khz">%1$s kHz</string>
     <string name="bits_value">%1$d-bit</string>
+    <string name="summary_pair">%1$s · %2$s</string>
+    <string name="off">Off</string>
+    <string name="on">On</string>
+    <string name="licenses">Open-source licenses</string>
+    <string name="app_version">%1$s %2$s</string>
     <plurals name="album_count">
         <item quantity="one">%d album</item>
         <item quantity="other">%d albums</item>

@@ -11,7 +11,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -20,7 +19,6 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -40,17 +38,22 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import androidx.navigation3.runtime.NavKey
+import app.rly3h.mirelia.BuildConfig
 import app.rly3h.mirelia.R
 import app.rly3h.mirelia.playlist.M3uResolver
 import app.rly3h.mirelia.settings.CharsetHint
 import app.rly3h.mirelia.settings.RootRemap
-import app.rly3h.mirelia.settings.SettingsStore
 import app.rly3h.mirelia.ui.components.DetailScaffold
 import app.rly3h.mirelia.ui.components.appGraph
+import app.rly3h.mirelia.ui.nav.Licenses
+import app.rly3h.mirelia.ui.nav.OtherOutputSettings
 import app.rly3h.mirelia.ui.nav.Settings
+import app.rly3h.mirelia.ui.nav.UsbDacSettings
 import app.rly3h.mirelia.ui.player.kHz
 
 class SettingsActions(
+    val onOpen: (NavKey) -> Unit,
     val onBack: () -> Unit,
     /** Appends the remap, or replaces the one at the index when it is not null. */
     val onSaveRemap: (index: Int?, remap: RootRemap) -> Unit,
@@ -63,120 +66,111 @@ class SettingsActions(
     val onSetOtherOutputRate: (Int) -> Unit,
 )
 
-/** Binds [SettingsScreen] to a ViewModel that lives as long as the Settings back stack entry. */
+internal fun SettingsViewModel.actions(onOpen: (NavKey) -> Unit, onBack: () -> Unit) = SettingsActions(
+    onOpen = onOpen,
+    onBack = onBack,
+    onSaveRemap = ::saveRemap,
+    onDeleteRemap = ::deleteRemap,
+    onSetCharsetHint = ::setCharsetHint,
+    onRescan = ::rescan,
+    onSetUsbOutputRate = ::setUsbOutputRate,
+    onSetUsbOutputBits = ::setUsbOutputBits,
+    onSetEngineResampleOther = ::setEngineResampleOther,
+    onSetOtherOutputRate = ::setOtherOutputRate,
+)
+
+/**
+ * The ViewModel of one settings page. Each page is its own back stack entry and so gets its own
+ * instance; they all read the same stores.
+ */
 @Composable
-fun SettingsRoute(onBack: () -> Unit) {
+internal fun settingsViewModel(): SettingsViewModel {
     val graph = appGraph()
-    val viewModel = viewModel<SettingsViewModel>(
+    return viewModel<SettingsViewModel>(
         factory = viewModelFactory {
             initializer { SettingsViewModel(graph.settingsStore, graph.usbDacOptions(), graph.libraryScanner::scan) }
         },
     )
-    val state by viewModel.state.collectAsStateWithLifecycle()
-    SettingsScreen(
-        state,
-        SettingsActions(
-            onBack = onBack,
-            onSaveRemap = viewModel::saveRemap,
-            onDeleteRemap = viewModel::deleteRemap,
-            onSetCharsetHint = viewModel::setCharsetHint,
-            onRescan = viewModel::rescan,
-            onSetUsbOutputRate = viewModel::setUsbOutputRate,
-            onSetUsbOutputBits = viewModel::setUsbOutputBits,
-            onSetEngineResampleOther = viewModel::setEngineResampleOther,
-            onSetOtherOutputRate = viewModel::setOtherOutputRate,
-        ),
-    )
 }
 
-/** The output setting whose picker dialog is open. */
-private enum class OutputPicker { USB_RATE, USB_BITS, OTHER_RATE }
+@Composable
+fun SettingsRoute(onOpen: (NavKey) -> Unit, onBack: () -> Unit) {
+    val viewModel = settingsViewModel()
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    SettingsScreen(state, viewModel.actions(onOpen, onBack), version = "${BuildConfig.VERSION_NAME} (${BuildConfig.GIT_HASH})")
+}
 
 // The index of the remap being edited; this stands for a new one.
 private const val NEW_REMAP = -1
 
+/** [version] is shown at the end, after the app name. */
 @Composable
-fun SettingsScreen(state: SettingsState, actions: SettingsActions) {
+fun SettingsScreen(state: SettingsState, actions: SettingsActions, version: String) {
     // Null while no dialog is open.
     var editing by rememberSaveable { mutableStateOf<Int?>(null) }
     var pickingHint by rememberSaveable { mutableStateOf(false) }
-    var pickingOutput by rememberSaveable { mutableStateOf<OutputPicker?>(null) }
-    // Without a DAC the saved value is shown but cannot be changed. With one, a saved value it does not
-    // list plays as Auto, so that is what is shown; the value stays stored.
-    val usbDac = state.usbDac
-    val usbRate = if (usbDac == null || state.usbOutputRate in usbDac.rates) state.usbOutputRate else AUTO
-    val usbBits = if (usbDac == null || state.usbOutputBits in usbDac.bits) state.usbOutputBits else AUTO
     DetailScaffold(Settings, actions.onBack) { padding ->
         LazyColumn(Modifier.padding(padding)) {
-            item {
-                Text(
-                    stringResource(R.string.settings),
-                    style = MaterialTheme.typography.headlineSmall,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                )
-            }
-            item {
-                ListItem(
-                    headlineContent = { Text(stringResource(R.string.add_remap)) },
-                    modifier = Modifier.clickable { editing = NEW_REMAP },
-                )
-            }
-            itemsIndexed(state.remaps) { index, remap ->
-                ListItem(
-                    headlineContent = { Text(remap.from, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    supportingContent = { Text("→ " + remap.to, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    trailingContent = {
-                        IconButton(onClick = { actions.onDeleteRemap(index) }) {
-                            Icon(painterResource(R.drawable.ic_delete), stringResource(R.string.delete))
-                        }
-                    },
-                    modifier = Modifier.clickable { editing = index },
-                )
-            }
-            item {
-                ListItem(
-                    headlineContent = { Text(stringResource(R.string.tag_encoding)) },
-                    supportingContent = { Text(stringResource(state.charsetHint.label)) },
-                    modifier = Modifier.clickable { pickingHint = true },
-                )
-            }
-            item {
-                ListItem(
-                    headlineContent = { Text(stringResource(R.string.rescan_library)) },
-                    trailingContent = if (state.scanning) {
-                        { CircularProgressIndicator(Modifier.size(24.dp)) }
+            item { PageTitle(R.string.settings) }
+            if (state.loaded) {
+                item {
+                    ListItem(
+                        headlineContent = { Text(stringResource(R.string.add_remap)) },
+                        modifier = Modifier.clickable { editing = NEW_REMAP },
+                    )
+                }
+                itemsIndexed(state.remaps) { index, remap ->
+                    ListItem(
+                        headlineContent = { Text(remap.from, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        supportingContent = { Text("→ " + remap.to, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        trailingContent = {
+                            IconButton(onClick = { actions.onDeleteRemap(index) }) {
+                                Icon(painterResource(R.drawable.ic_delete), stringResource(R.string.delete))
+                            }
+                        },
+                        modifier = Modifier.clickable { editing = index },
+                    )
+                }
+                item {
+                    ListItem(
+                        headlineContent = { Text(stringResource(R.string.tag_encoding)) },
+                        supportingContent = { Text(stringResource(state.charsetHint.label)) },
+                        modifier = Modifier.clickable { pickingHint = true },
+                    )
+                }
+                item {
+                    ListItem(
+                        headlineContent = { Text(stringResource(R.string.rescan_library)) },
+                        trailingContent = if (state.scanning) {
+                            { CircularProgressIndicator(Modifier.size(24.dp)) }
+                        } else {
+                            null
+                        },
+                        modifier = Modifier.clickable(enabled = !state.scanning, onClick = actions.onRescan),
+                    )
+                }
+                item {
+                    PageRow(
+                        R.string.usb_dac,
+                        stringResource(R.string.summary_pair, rateText(state.shownUsbRate), bitsText(state.shownUsbBits)),
+                    ) { actions.onOpen(UsbDacSettings) }
+                }
+                item {
+                    val summary = if (state.engineResampleOther) {
+                        stringResource(R.string.summary_pair, stringResource(R.string.on), rateText(state.otherOutputRate))
                     } else {
-                        null
-                    },
-                    modifier = Modifier.clickable(enabled = !state.scanning, onClick = actions.onRescan),
-                )
-            }
-            item { GroupHeader(R.string.usb_dac) }
-            item {
-                PickerRow(R.string.output_rate, rateText(usbRate), enabled = usbDac != null) {
-                    pickingOutput = OutputPicker.USB_RATE
+                        stringResource(R.string.off)
+                    }
+                    PageRow(R.string.other_outputs, summary) { actions.onOpen(OtherOutputSettings) }
                 }
-            }
-            item {
-                PickerRow(R.string.bit_depth, bitsText(usbBits), enabled = usbDac != null) {
-                    pickingOutput = OutputPicker.USB_BITS
-                }
-            }
-            item { GroupHeader(R.string.other_outputs) }
-            item {
-                ListItem(
-                    headlineContent = { Text(stringResource(R.string.resample_in_app)) },
-                    trailingContent = { Switch(checked = state.engineResampleOther, onCheckedChange = null) },
-                    modifier = Modifier.toggleable(
-                        value = state.engineResampleOther,
-                        role = Role.Switch,
-                        onValueChange = actions.onSetEngineResampleOther,
-                    ),
-                )
-            }
-            item {
-                PickerRow(R.string.output_rate, rateText(state.otherOutputRate), enabled = state.engineResampleOther) {
-                    pickingOutput = OutputPicker.OTHER_RATE
+                item { PageRow(R.string.licenses, summary = null) { actions.onOpen(Licenses) } }
+                item {
+                    Text(
+                        stringResource(R.string.app_version, stringResource(R.string.app_name), version),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.fillMaxWidth().padding(16.dp),
+                    )
                 }
             }
         }
@@ -206,70 +200,51 @@ fun SettingsScreen(state: SettingsState, actions: SettingsActions) {
             onDismiss = { pickingHint = false },
         )
     }
-    when (pickingOutput) {
-        OutputPicker.USB_RATE -> if (usbDac != null) {
-            ChoiceDialog(
-                title = R.string.output_rate,
-                options = listOf(AUTO) + usbDac.rates,
-                selected = usbRate,
-                label = { rateText(it) },
-                onSelect = {
-                    pickingOutput = null
-                    actions.onSetUsbOutputRate(it)
-                },
-                onDismiss = { pickingOutput = null },
-            )
-        }
-        OutputPicker.USB_BITS -> if (usbDac != null) {
-            ChoiceDialog(
-                title = R.string.bit_depth,
-                options = listOf(AUTO) + usbDac.bits,
-                selected = usbBits,
-                label = { bitsText(it) },
-                onSelect = {
-                    pickingOutput = null
-                    actions.onSetUsbOutputBits(it)
-                },
-                onDismiss = { pickingOutput = null },
-            )
-        }
-        OutputPicker.OTHER_RATE -> ChoiceDialog(
-            title = R.string.output_rate,
-            options = listOf(AUTO) + SettingsStore.OTHER_OUTPUT_RATES,
-            selected = state.otherOutputRate,
-            label = { rateText(it) },
-            onSelect = {
-                pickingOutput = null
-                actions.onSetOtherOutputRate(it)
-            },
-            onDismiss = { pickingOutput = null },
-        )
-        null -> Unit
-    }
 }
 
-// The stored value for Auto, in rates and bit depths alike.
-private const val AUTO = 0
-
+/** A row that opens another settings page, with that page's current values under [label]. */
 @Composable
-private fun rateText(hz: Int) = if (hz == AUTO) stringResource(R.string.auto) else stringResource(R.string.rate_khz, kHz(hz))
-
-@Composable
-private fun bitsText(bits: Int) = if (bits == AUTO) stringResource(R.string.auto) else stringResource(R.string.bits_value, bits)
-
-@Composable
-private fun GroupHeader(@StringRes title: Int) {
-    Text(
-        stringResource(title),
-        style = MaterialTheme.typography.titleSmall,
-        color = MaterialTheme.colorScheme.primary,
-        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 4.dp),
+private fun PageRow(@StringRes label: Int, summary: String?, onClick: () -> Unit) {
+    ListItem(
+        headlineContent = { Text(stringResource(label)) },
+        supportingContent = summary?.let { { Text(it) } },
+        modifier = Modifier.clickable(onClick = onClick),
     )
 }
 
+/**
+ * The USB values the screens show. Without a DAC the saved value is shown (and cannot be changed).
+ * With one, a saved value it does not list plays as Auto, so that is what is shown; the value
+ * stays stored.
+ */
+internal val SettingsState.shownUsbRate: Int
+    get() = if (usbDac == null || usbOutputRate in usbDac.rates) usbOutputRate else AUTO
+
+internal val SettingsState.shownUsbBits: Int
+    get() = if (usbDac == null || usbOutputBits in usbDac.bits) usbOutputBits else AUTO
+
+// The stored value for Auto, in rates and bit depths alike.
+internal const val AUTO = 0
+
+/** The headline at the top of a settings page; the bar above it has no title. */
+@Composable
+internal fun PageTitle(@StringRes title: Int) {
+    Text(
+        stringResource(title),
+        style = MaterialTheme.typography.headlineSmall,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+    )
+}
+
+@Composable
+internal fun rateText(hz: Int) = if (hz == AUTO) stringResource(R.string.auto) else stringResource(R.string.rate_khz, kHz(hz))
+
+@Composable
+internal fun bitsText(bits: Int) = if (bits == AUTO) stringResource(R.string.auto) else stringResource(R.string.bits_value, bits)
+
 /** A row showing [value] under [label] that opens a picker; dimmed and inert when not [enabled]. */
 @Composable
-private fun PickerRow(@StringRes label: Int, value: String, enabled: Boolean, onClick: () -> Unit) {
+internal fun PickerRow(@StringRes label: Int, value: String, enabled: Boolean, onClick: () -> Unit) {
     ListItem(
         headlineContent = { Text(stringResource(label)) },
         supportingContent = { Text(value) },
@@ -359,7 +334,7 @@ private fun remapPreview(remap: RootRemap): Pair<String, String>? {
 
 /** A single-choice dialog: picking an option reports it, and Close leaves the choice as it was. */
 @Composable
-private fun <T> ChoiceDialog(
+internal fun <T> ChoiceDialog(
     @StringRes title: Int,
     options: List<T>,
     selected: T,

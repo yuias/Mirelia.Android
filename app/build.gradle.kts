@@ -6,6 +6,12 @@ plugins {
     alias(libs.plugins.room)
 }
 
+// Shown in Settings next to the version. "unknown" when the build does not run in a git checkout.
+val gitHash = providers.exec {
+    commandLine("git", "rev-parse", "--short", "HEAD")
+    isIgnoreExitValue = true
+}.standardOutput.asText.map { it.trim().ifEmpty { "unknown" } }
+
 android {
     namespace = "app.rly3h.mirelia"
     compileSdk = 37
@@ -17,6 +23,7 @@ android {
         targetSdk = 37
         versionCode = 1
         versionName = "0.1.0"
+        buildConfigField("String", "GIT_HASH", "\"${gitHash.get()}\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
@@ -34,7 +41,10 @@ android {
         targetCompatibility = JavaVersion.VERSION_21
     }
 
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
 
     testOptions { unitTests.isIncludeAndroidResources = true }
 }
@@ -86,6 +96,14 @@ androidComponents {
             outputDir.set(layout.buildDirectory.dir("generated/cargoNdk/${variant.name}"))
         }
         variant.sources.jniLibs?.addGeneratedSourceDirectory(cargoTask, CargoNdkTask::outputDir)
+
+        val licenseTask = tasks.register<LicenseAssetsTask>(
+            "licenseAssets${variant.name.replaceFirstChar { it.uppercase() }}",
+        ) {
+            licenseFiles.from(fileTree(nativeWorkspace.dir("third_party")) { include("*/LICENSE") })
+            outputDir.set(layout.buildDirectory.dir("generated/licenseAssets/${variant.name}"))
+        }
+        variant.sources.assets?.addGeneratedSourceDirectory(licenseTask, LicenseAssetsTask::outputDir)
     }
 }
 

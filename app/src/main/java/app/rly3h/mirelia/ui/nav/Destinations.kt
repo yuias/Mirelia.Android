@@ -21,7 +21,10 @@ import app.rly3h.mirelia.ui.components.PlayPaths
 import app.rly3h.mirelia.ui.playlists.LinkedPlaylistRoute
 import app.rly3h.mirelia.ui.playlists.PlaylistDetailRoute
 import app.rly3h.mirelia.ui.playlists.PlaylistsRoute
+import app.rly3h.mirelia.ui.settings.LicensesRoute
+import app.rly3h.mirelia.ui.settings.OtherOutputSettingsRoute
 import app.rly3h.mirelia.ui.settings.SettingsRoute
+import app.rly3h.mirelia.ui.settings.UsbDacSettingsRoute
 import app.rly3h.mirelia.ui.songs.SongsRoute
 import kotlinx.serialization.Serializable
 
@@ -34,6 +37,12 @@ import kotlinx.serialization.Serializable
 @Serializable data object Playlists : NavKey
 
 @Serializable data object Settings : NavKey
+
+@Serializable data object UsbDacSettings : NavKey
+
+@Serializable data object OtherOutputSettings : NavKey
+
+@Serializable data object Licenses : NavKey
 
 @Serializable data class AlbumDetail(val albumKey: String) : NavKey
 
@@ -91,7 +100,10 @@ fun mireliaEntries(
             onOpenSettings = onOpenSettings,
         )
     }
-    entry<Settings> { SettingsRoute(onBack) }
+    entry<Settings> { SettingsRoute(onOpen, onBack) }
+    entry<UsbDacSettings> { UsbDacSettingsRoute(onBack) }
+    entry<OtherOutputSettings> { OtherOutputSettingsRoute(onBack) }
+    entry<Licenses> { LicensesRoute(onBack) }
     entry<AlbumDetail> { key -> AlbumDetailRoute(key, onPlay, onBack) }
     entry<ArtistDetail> { key ->
         ArtistDetailRoute(key, onPlay, onOpenAlbum = { onOpen(AlbumDetail(it)) }, onBack = onBack)

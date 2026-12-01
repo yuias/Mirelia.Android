@@ -28,6 +28,8 @@ data class SettingsState(
     val usbOutputBits: Int = 0,
     val engineResampleOther: Boolean = false,
     val otherOutputRate: Int = 0,
+    /** False until the stores are read, so a page does not show the defaults first. */
+    val loaded: Boolean = true,
 )
 
 /** Why a remap cannot be saved. The rules are those of [SettingsStore.setRemaps]. */
@@ -62,7 +64,7 @@ class SettingsViewModel(
         .combine(settings.usbOutputBits) { state, bits -> state.copy(usbOutputBits = bits) }
         .combine(settings.engineResampleOther) { state, on -> state.copy(engineResampleOther = on) }
         .combine(settings.otherOutputRate) { state, hz -> state.copy(otherOutputRate = hz) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), SettingsState())
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), SettingsState(loaded = false))
 
     /** Appends [remap], or replaces the one at [index] when it is not null. An invalid remap is ignored. */
     fun saveRemap(index: Int?, remap: RootRemap) {
