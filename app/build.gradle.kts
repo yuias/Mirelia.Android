@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -11,6 +13,17 @@ val gitHash = providers.exec {
     commandLine("git", "rev-parse", "--short", "HEAD")
     isIgnoreExitValue = true
 }.standardOutput.asText.map { it.trim().ifEmpty { "unknown" } }
+
+// Release signing, from keystore.properties at the repository root (git-ignored) or from
+// environment variables. A value in the file wins. Without a store file the release build is
+// left unsigned instead of failing, so builds without the key still work.
+val keystoreProps = Properties().apply {
+    val file = rootProject.file("keystore.properties")
+    if (file.exists()) file.inputStream().use { load(it) }
+}
+fun signingValue(key: String, env: String): String? =
+    (keystoreProps.getProperty(key) ?: providers.environmentVariable(env).orNull)?.takeIf { it.isNotBlank() }
+val releaseStoreFile = signingValue("storeFile", "MIRELIA_KEYSTORE_FILE")
 
 android {
     namespace = "app.rly3h.mirelia"
@@ -28,11 +41,23 @@ android {
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
 
+    signingConfigs {
+        if (releaseStoreFile != null) {
+            create("release") {
+                storeFile = rootProject.file(releaseStoreFile)
+                storePassword = signingValue("storePassword", "MIRELIA_KEYSTORE_PASSWORD")
+                keyAlias = signingValue("keyAlias", "MIRELIA_KEY_ALIAS")
+                keyPassword = signingValue("keyPassword", "MIRELIA_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            signingConfig = signingConfigs.findByName("release")
         }
     }
 
