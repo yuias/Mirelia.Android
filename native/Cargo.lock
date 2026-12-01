@@ -352,6 +352,7 @@ name = "mirelia-r8brain"
 version = "0.1.0"
 dependencies = [
  "cc",
+ "mirelia-audio",
 ]
 
 [[package]]
