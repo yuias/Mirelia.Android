@@ -53,6 +53,10 @@ android {
     }
 
     buildTypes {
+        debug {
+            // The two builds are signed with different keys, so a separate id lets them be installed side by side.
+            applicationIdSuffix = ".debug"
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
