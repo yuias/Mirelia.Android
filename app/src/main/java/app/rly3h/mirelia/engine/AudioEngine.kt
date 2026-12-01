@@ -46,13 +46,18 @@ class AudioEngine(
 
         /**
          * Next was not preloaded (the engine refused it, or it does not fit the applied mixer
-         * plan); it can still be loaded as Current later.
+         * plan: on a USB resample plan, its own entry or its resample target is not the applied
+         * entry); it can still be loaded as Current later.
          */
         fun onNextRejected(token: Long)
 
         fun onError(token: Long, code: Int)
 
-        /** The output changed: a stream was loaded or the device closed. Only posted on change. */
+        /**
+         * The output changed: a stream was loaded or the device closed, or on a fixed-rate stream
+         * the track's path changed (an advance to another rate, a gain change). Only posted on
+         * change.
+         */
         fun onOutput(status: OutputStatus) {}
     }
 
@@ -100,6 +105,13 @@ class AudioEngine(
 
     /** The plan the open device was configured with; null while the device is closed. */
     private var applied: OutputPlan? = null
+
+    /**
+     * The fixed output rate the open device was asked for, 0 when it follows each source (also
+     * after the fixed-rate fallback, so later tracks keep the device and do not retry the
+     * failing open). Reset by every close.
+     */
+    private var appliedRate = 0
 
     /** What the open stream turned out to be; [OutputStatus.NONE] while the device is closed. */
     private var status = OutputStatus.NONE
@@ -152,7 +164,9 @@ class AudioEngine(
     /**
      * The platform's output route changed. Callable from any thread and idempotent: when the
      * open device is no longer the one the route plans, the stream is reopened on the new route
-     * and a second call finds the device already matching.
+     * and a second call finds the device already matching. An open engine-resample device on
+     * `DEFAULT` with Auto rate is also reopened when the route's probed rate changed, which
+     * costs one probe per call.
      */
     fun onOutputRouteChanged() = onEngineThread { routeChangedNow() }
 
@@ -166,6 +180,17 @@ class AudioEngine(
             api.setVolume(gain)
             engineGain = gain
         }
+        // On a fixed-rate device a track on its own entry is bit-perfect only at unity gain, so
+        // the gain decides the path. The stream and the track did not change, so the read-back
+        // and the status's source rate are reused (`knownRate` is 0 right after a skip).
+        val info = status.info
+        if (appliedRate > 0 && info != null) {
+            val updated = statusOf(info, status.sourceRate)
+            if (updated != status) {
+                status = updated
+                settle()
+            }
+        }
     }
 
     fun release() = onEngineThread {
@@ -177,6 +202,7 @@ class AudioEngine(
         api.release()
         // `api.release` destroys the stream without a `closeDevice`, so nothing is open here.
         applied = null
+        appliedRate = 0
         status = OutputStatus.NONE
         routing.clear()
         session = Session.NONE
@@ -354,13 +380,33 @@ class AudioEngine(
         // A new item's rate was unknown before the load, so seek instead of using start_frame.
         if (!rateKnown && startMs > 0 && knownRate > 0) api.seek(startMs * knownRate / 1000)
         // The stream opened inside the load, so this is the first moment its format is known.
-        val info = api.outputInfo()
-        status = OutputStatus(classify(applied, info), applied, info)
+        status = statusOf(api.outputInfo())
+        applyStoredGain()
+        return 0
+    }
+
+    /**
+     * The status of the open stream for the current track. On a fixed-rate device the source
+     * rate is part of it, because the path then differs per track. The engine scales samples
+     * whenever its gain is not 1.0, which a bit-perfect path cannot allow: a bit-perfect result
+     * at another gain (a duck on the previous, resampled track) is published as native rate, so
+     * `setVolume` stays open to the gain that restores it.
+     */
+    private fun statusOf(
+        info: OutputInfo?,
+        sourceRate: Int = if (appliedRate > 0) knownRate else 0,
+    ): OutputStatus {
+        var path = classify(applied, info, sourceRate)
+        if (path == OutputPath.BIT_PERFECT && engineGain != 1f) path = OutputPath.NATIVE_RATE
+        return OutputStatus(path, applied, info, sourceRate)
+    }
+
+    /** The stored gain applies as soon as the path is not bit-perfect. */
+    private fun applyStoredGain() {
         if (status.path != OutputPath.BIT_PERFECT && engineGain != gain) {
             api.setVolume(gain)
             engineGain = gain
         }
-        return 0
     }
 
     /** Records the Next item that is about to be replaced or cleared. */
@@ -387,9 +433,12 @@ class AudioEngine(
 
     /**
      * Keeps the open device when it already has the plan that [item] needs, otherwise reopens
-     * it with that plan, then loads [item] as Current. A failed load on a stream this call
-     * opened with an integer format is retried once on a FLOAT stream: the stream opens inside
-     * `load(Current)`, and a refused format is reported there. Returns 0 or the failing result.
+     * it with that plan, then loads [item] as Current. The stream opens inside `load(Current)`,
+     * and a refusal is reported there, so a failed load on a stream this call opened is retried
+     * once, following the source: on a FLOAT stream when the plan had an integer format (a
+     * passthrough or USB resample plan, which drops the entry and the fixed rate together), and
+     * on the same plan without its fixed rate for a `DEFAULT` engine-resample plan. Returns 0 or
+     * the failing result.
      */
     private fun openAndLoadCurrent(item: EngineItem, startMs: Long): Int {
         val plan = routing.planFor(item.path)
@@ -405,27 +454,47 @@ class AudioEngine(
         val result = loadCurrent(item, startMs)
         val reopened = applied
         // A kept stream was not opened by this load, so its failure is not the format's.
-        if (result == 0 || keep || reopened == null || reopened.format == PcmFormat.FLOAT) return result
-        val fallback = reopenOutput(OutputPlan(PcmFormat.FLOAT, reopened.deviceId, null))
+        if (result == 0 || keep || reopened == null) return result
+        val fallback = when {
+            // Passthrough or USB resample plan: drop the entry and the fixed rate together.
+            reopened.format != PcmFormat.FLOAT ->
+                reopenOutput(OutputPlan(PcmFormat.FLOAT, reopened.deviceId, null))
+            // A refused fixed rate: the plan stays, so later tracks keep this device.
+            appliedRate > 0 -> reopenOutput(reopened, followSource = true)
+            else -> return result
+        }
         if (fallback != 0) return fallback
         return loadCurrent(item, startMs)
     }
 
     /**
      * Closes the device if it is open, applies [plan] (FLOAT without a mixer when the platform
-     * refuses the mixer), sets the output format and opens the device. Attributes must not
-     * change while our stream is open, because that disconnects it. On failure [applied] stays
-     * null and the device is closed. Returns 0 or the failing result.
+     * refuses the mixer), sets the output format and rate and opens the device. Attributes must
+     * not change while our stream is open, because that disconnects it. On failure [applied]
+     * stays null and the device is closed. Returns 0 or the failing result.
+     *
+     * An engine-resample plan fixes the output rate, so the engine converts every track to it
+     * and takes tracks at other rates as Next without a reopen: [OutputPlan.fixedRate], or the
+     * route's probed rate when that is 0. Every other open requests 0 (follow the source) so a
+     * fixed rate cannot leak into it, and so does [followSource], the fallback for a device that
+     * refused the fixed rate.
      */
-    private fun reopenOutput(plan: OutputPlan): Int {
+    private fun reopenOutput(plan: OutputPlan, followSource: Boolean = false): Int {
         if (applied != null) closeDevice(playOutTail = session == Session.DRAINED)
         var target = plan
         if (!routing.apply(target)) {
             target = OutputPlan(PcmFormat.FLOAT, target.deviceId, null)
             routing.apply(target)
         }
+        val rate = when {
+            !target.engineResample || followSource -> 0
+            target.fixedRate > 0 -> target.fixedRate
+            else -> rateFrom(api.probeOutput(target.deviceId))
+        }
         val output = api.setOutput(target.format.aaudio, target.deviceId)
         if (output != 0) return output
+        val rateResult = api.setOutputRate(rate)
+        if (rateResult != 0) return rateResult
         val opened = api.openDevice()
         if (opened != 0) return opened
         // The render callback is built when the stream opens inside `load(Current)`, so the gain
@@ -435,7 +504,20 @@ class AudioEngine(
             engineGain = 1f
         }
         applied = target
+        appliedRate = rate
         return 0
+    }
+
+    /**
+     * The hardware rate of the route a probe reached, as the rate to open at: the stream rate
+     * when the hardware rate is unusable, 0 (follow the source) when the probe failed or both
+     * are out of the range `setOutputRate` accepts.
+     */
+    private fun rateFrom(probed: ProbedOutput?): Int = when {
+        probed == null -> 0
+        probed.hwSampleRate in OUTPUT_RATE_RANGE -> probed.hwSampleRate
+        probed.sampleRate in OUTPUT_RATE_RANGE -> probed.sampleRate
+        else -> 0
     }
 
     /**
@@ -444,15 +526,15 @@ class AudioEngine(
      * The native event ring outlives the stream, so a loss that the closed stream queued would
      * make the next poll recover the stream opened after it. Once `api.closeDevice` returns no
      * more events of the closed stream can arrive, so the queue is drained here: errors are
-     * still reported, everything else belongs to the stream that is gone.
+     * still reported (except a plugin failure, see [reportError]), everything else belongs to
+     * the stream that is gone.
      */
     private fun closeDevice(playOutTail: Boolean) {
         api.closeDevice(playOutTail)
         applied = null
+        appliedRate = 0
         status = OutputStatus.NONE
-        for (event in api.pollEvents().sortedBy { it.timeNs }) {
-            if (event.kind == EventKind.ERROR) notifyError(event.token, event.code)
-        }
+        for (event in api.pollEvents().sortedBy { it.timeNs }) reportError(event)
     }
 
     /**
@@ -536,18 +618,23 @@ class AudioEngine(
     }
 
     /**
-     * Reopens the stream when the route now plans another device than the open one. Only an
-     * `ACTIVE` session has a stream to move; the other sessions open on the route of their
-     * next open.
+     * Reopens the stream when the route now plans another device than the open one, or, on a
+     * `DEFAULT` engine-resample device with Auto rate, when the route's probed rate changed
+     * (Bluetooth connecting keeps device id 0 on both sides). Only an `ACTIVE` session has a
+     * stream to move; the other sessions open on the route of their next open. A fixed rate
+     * (a USB entry or an explicit setting) is never probed: it differs from the route's rate by
+     * design and would reopen on every callback.
      */
     private fun routeChangedNow() {
         reconcile(api.position())
         val item = currentItem
         val open = applied
-        if (session == Session.ACTIVE && item != null && open != null &&
-            routing.planFor(item.path).deviceId != open.deviceId
-        ) {
-            return recoverDevice(item)
+        if (session == Session.ACTIVE && item != null && open != null) {
+            if (routing.planFor(item.path).deviceId != open.deviceId) return recoverDevice(item)
+            if (open.engineResample && open.fixedRate == 0 && appliedRate > 0) {
+                val rate = rateFrom(api.probeOutput(open.deviceId))
+                if (rate > 0 && rate != appliedRate) return recoverDevice(item)
+            }
         }
         settle()
     }
@@ -566,7 +653,7 @@ class AudioEngine(
     /**
      * A failed load leaves the engine as it was (upstream opens the decoder first); stop it.
      * Upstream `stop()` leaves the stream running, so the device is closed as well. The caller
-     * has already tried the FLOAT fallback of [openAndLoadCurrent], where one applies.
+     * has already tried the fallback reopen of [openAndLoadCurrent], where one applies.
      */
     private fun failCurrent(token: Long, code: Int) {
         scheduler.cancel(RELEASE_KEY)
@@ -589,9 +676,7 @@ class AudioEngine(
         // The rings drop silently and a batch is not time-ordered.
         val events = api.pollEvents().sortedBy { it.timeNs }
         reconcile(api.position())
-        for (event in events) {
-            if (event.kind == EventKind.ERROR) notifyError(event.token, event.code)
-        }
+        for (event in events) reportError(event)
         val deviceEvent = events.firstOrNull {
             it.kind == EventKind.DEVICE_LOST || it.kind == EventKind.DEVICE_CHANGED
         }
@@ -673,6 +758,13 @@ class AudioEngine(
         if (applied == null) routing.clear()
         val pos = api.position()
         reconcile(pos)
+        // An advance into a Next at another rate changes the path on a fixed-rate stream, which
+        // itself did not change, so the kept read-back is reused.
+        val info = status.info
+        if (appliedRate > 0 && knownRate > 0 && knownRate != status.sourceRate && info != null) {
+            status = statusOf(info)
+            applyStoredGain()
+        }
         val current = currentItem
         val snapshot = PlaybackSnapshot(
             token = current?.token ?: 0,
@@ -692,6 +784,15 @@ class AudioEngine(
         if (delay == null) scheduler.cancel(WAKE_KEY) else scheduler.postDelayed(WAKE_KEY, delay) { poll() }
     }
 
+    /**
+     * Passes on an `ERROR` event. A resampler plugin failure (`-11`) is dropped: the engine
+     * continues the track on its built-in converter, but `EnginePlayer.onError` would count the
+     * track as failed and skip it.
+     */
+    private fun reportError(event: EngineEvent) {
+        if (event.kind == EventKind.ERROR && event.code != ERR_PLUGIN) notifyError(event.token, event.code)
+    }
+
     private fun notifyError(token: Long, code: Int) = postToListener { listener.onError(token, code) }
 
     private fun postToListener(block: () -> Unit) = callbackExecutor.execute(block)
@@ -706,6 +807,12 @@ class AudioEngine(
         const val ERR_DEVICE_LOST = -3
         const val RECOVERY_KEY = "recovery"
         const val RECOVERY_RETRY_MS = 500L
+
+        /** `MIRELIA_ERR_PLUGIN`: the resampler plugin failed and the engine switched converter. */
+        const val ERR_PLUGIN = -11
+
+        /** The rates `EngineApi.setOutputRate` accepts. */
+        val OUTPUT_RATE_RANGE = 8_000..768_000
 
         /** Mirrors `EngineConfig.decode_ahead_ms` of the native crate. */
         const val DECODE_AHEAD_MS = 2_000L
