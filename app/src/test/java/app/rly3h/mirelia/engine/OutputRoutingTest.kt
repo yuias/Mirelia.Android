@@ -64,6 +64,56 @@ class OutputRoutingTest {
     }
 
     @Test
+    fun classifyEngineResampledSourceIsResampled() {
+        val native = info(48_000, 2, PcmFormat.FLOAT.aaudio, 48_000, 2, PcmFormat.FLOAT.aaudio)
+        assertEquals(OutputPath.RESAMPLED, classify(OutputPlan.DEFAULT, native, sourceRate = 44_100))
+    }
+
+    @Test
+    fun classifySourceAtStreamAndHardwareRateIsNativeRate() {
+        val native = info(48_000, 2, PcmFormat.FLOAT.aaudio, 48_000, 2, PcmFormat.FLOAT.aaudio)
+        assertEquals(OutputPath.NATIVE_RATE, classify(OutputPlan.DEFAULT, native, sourceRate = 48_000))
+    }
+
+    @Test
+    fun classifyWithoutSourceRateUsesStreamRate() {
+        assertEquals(OutputPath.BIT_PERFECT, classify(plan, info(), sourceRate = 0))
+        assertEquals(OutputPath.RESAMPLED, classify(plan, info(hwSampleRate = 48_000), sourceRate = 0))
+        val native = info(44_100, 2, PcmFormat.FLOAT.aaudio, 44_100, 2, PcmFormat.FLOAT.aaudio)
+        assertEquals(OutputPath.NATIVE_RATE, classify(OutputPlan.DEFAULT, native, sourceRate = 0))
+    }
+
+    private val i24Entry = MixerEntry(96_000, 2, 3, PcmFormat.I24_PACKED, bitPerfect = true)
+    private val i24Info = info(format = PcmFormat.I24_PACKED.aaudio, hwFormat = PcmFormat.I24_PACKED.aaudio)
+    private val resamplePlan = OutputPlan(PcmFormat.I24_PACKED, 7, i24Entry, engineResample = true, fixedRate = 96_000)
+
+    @Test
+    fun classifyResampledIntoBitPerfectEntryIsResampled() {
+        assertEquals(OutputPath.RESAMPLED, classify(resamplePlan, i24Info, sourceRate = 44_100))
+        // The rate is not known yet, so the path cannot be bit-perfect.
+        assertEquals(OutputPath.NATIVE_RATE, classify(resamplePlan, i24Info, sourceRate = 0))
+    }
+
+    @Test
+    fun classifyOwnEntryTrackOnResamplePlanIsBitPerfect() {
+        assertEquals(OutputPath.BIT_PERFECT, classify(resamplePlan, i24Info, sourceRate = 96_000))
+
+        val passthrough = OutputPlan(PcmFormat.I24_PACKED, 7, i24Entry)
+        assertEquals(OutputPath.BIT_PERFECT, classify(passthrough, i24Info, sourceRate = 0))
+        assertEquals(OutputPath.BIT_PERFECT, classify(passthrough, i24Info, sourceRate = 96_000))
+        assertEquals(OutputPath.RESAMPLED, classify(passthrough, i24Info, sourceRate = 44_100))
+    }
+
+    @Test
+    fun planDefaultsToNoEngineResample() {
+        for (p in listOf(OutputPlan.DEFAULT, OutputPlan(PcmFormat.FLOAT, 7, null))) {
+            assertEquals(false, p.engineResample)
+            assertEquals(0, p.fixedRate)
+        }
+        assertEquals(OutputPrefs(0, 0, false, 0), OutputPrefs())
+    }
+
+    @Test
     fun defaultRoutingPlansFloatOnOsRoute() {
         val routing: OutputRouting = OutputRouting.Default
         assertEquals(OutputPlan.DEFAULT, routing.planFor("a.flac"))

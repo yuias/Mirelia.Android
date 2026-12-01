@@ -21,6 +21,12 @@ interface EngineApi {
     /** Null when no stream is open. */
     fun outputInfo(): OutputInfo?
 
+    /** Fixed rate for the next open; 0 follows each source. See `NativeEngine.setOutputRate`. */
+    fun setOutputRate(rate: Int): Int
+
+    /** The rates a stream on [deviceId] would get; null when the probe fails. */
+    fun probeOutput(deviceId: Int): ProbedOutput?
+
     /** [listener] runs on a native thread and must only post work. Null removes it. */
     fun listenForWake(listener: (() -> Unit)?) {}
 
@@ -37,6 +43,9 @@ data class OutputInfo(
     val hwFormat: Int,
     val deviceId: Int,
 )
+
+/** Raw AAudio values of a probe stream; either may be out of the range `setOutputRate` accepts. */
+data class ProbedOutput(val sampleRate: Int, val hwSampleRate: Int)
 
 /** The ordinal equals the upstream `State::as_u8`. */
 enum class EngineState { IDLE, PLAYING, PAUSED, STALLED }
@@ -68,6 +77,7 @@ internal class NativeEngineApi : EngineApi {
     private val positionOut = LongArray(POSITION_LEN)
     private val eventsOut = LongArray(EVENT_BATCH * EVENT_LEN)
     private val outputInfoOut = IntArray(OUTPUT_INFO_LEN)
+    private val probeOut = IntArray(PROBE_LEN)
 
     init {
         check(handle != 0L) { "native engine creation failed" }
@@ -127,6 +137,13 @@ internal class NativeEngineApi : EngineApi {
         return OutputInfo(o[0], o[1], o[2], o[3], o[4], o[5], o[6])
     }
 
+    override fun setOutputRate(rate: Int) = NativeEngine.setOutputRate(handle, rate)
+
+    override fun probeOutput(deviceId: Int): ProbedOutput? {
+        if (NativeEngine.probeOutput(deviceId, probeOut) != 0) return null
+        return ProbedOutput(probeOut[0], probeOut[1])
+    }
+
     override fun listenForWake(listener: (() -> Unit)?) {
         clearWakeListener()
         installedWake = listener
@@ -151,6 +168,7 @@ internal class NativeEngineApi : EngineApi {
         const val POSITION_LEN = 5
         const val OUTPUT_INFO_LEN = 8
         const val OUTPUT_INFO_OPEN = 7
+        const val PROBE_LEN = 2
         const val EVENT_LEN = 4
         const val EVENT_BATCH = 32
     }

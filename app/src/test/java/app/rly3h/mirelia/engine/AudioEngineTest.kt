@@ -41,6 +41,12 @@ class FakeEngineApi : EngineApi {
     /** What [outputInfo] reports while the device is open. */
     var outputInfo: OutputInfo? = null
 
+    /** Result of `setOutputRate`. */
+    var outputRateResult = 0
+
+    /** What `probeOutput` returns; null scripts a failed probe. */
+    var probe: ProbedOutput? = ProbedOutput(48_000, 48_000)
+
     /** Frame the next [renderCallback] publishes, set by a seek or a load. */
     private var pendingFrame: Long? = null
 
@@ -148,6 +154,16 @@ class FakeEngineApi : EngineApi {
     override fun setOutput(format: Int, deviceId: Int): Int {
         record("setOutput", format, deviceId)
         return 0
+    }
+
+    override fun setOutputRate(rate: Int): Int {
+        record("setOutputRate", rate)
+        return outputRateResult
+    }
+
+    override fun probeOutput(deviceId: Int): ProbedOutput? {
+        record("probeOutput", deviceId)
+        return probe
     }
 
     override fun outputInfo(): OutputInfo? {

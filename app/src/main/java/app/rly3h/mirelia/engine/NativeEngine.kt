@@ -65,4 +65,14 @@ internal object NativeEngine {
     /** out[0..8] = rate, channels, format, hwRate, hwChannels, hwFormat, deviceId, open (0/1)
      *  of the open stream; all 0 when none is open. */
     @JvmStatic external fun outputInfo(handle: Long, out: IntArray)
+
+    /** Fixed output rate for the next openDevice; the engine resamples every track at another
+     *  rate to it. 0 follows each source's rate (no engine resampling; the value after create).
+     *  Returns -1 for a negative rate or one above 768000. Only call with the device closed. */
+    @JvmStatic external fun setOutputRate(handle: Long, rate: Int): Int
+
+    /** Opens and closes an unstarted shared, power-saving media stream on [deviceId] (0 = OS
+     *  routing) with no rate set. out[0..2] = the stream rate AAudio picked and its hardware
+     *  rate. Returns 0, -1 for a negative deviceId, or a negative engine code. */
+    @JvmStatic external fun probeOutput(deviceId: Int, out: IntArray): Int
 }
