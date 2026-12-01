@@ -12,6 +12,7 @@ import app.rly3h.mirelia.library.db.artistKey
 import app.rly3h.mirelia.playlist.PlaylistRepository
 import app.rly3h.mirelia.settings.CharsetHint
 import app.rly3h.mirelia.settings.SettingsStore
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -102,7 +103,8 @@ class LibraryScannerTest {
     private val onDisk = mutableSetOf<String>()
 
     private val tagsByPath = HashMap<String, TagResult?>()
-    private val reads = ArrayList<Pair<String, String?>>()
+    // Appended from the scanner's parallel reads, so in no fixed order.
+    private val reads = CopyOnWriteArrayList<Pair<String, String?>>()
 
     private val source = object : DiscoverySource {
         override fun canRead() = canRead
@@ -171,7 +173,7 @@ class LibraryScannerTest {
         reads.clear()
         scanner().scan(force = true)
 
-        assertEquals(emptyList<Pair<String, String?>>(), reads)
+        assertEquals(emptyList<Pair<String, String?>>(), reads.toList())
         assertEquals(ids, tracks().mapValues { it.value.id })
     }
 
@@ -187,7 +189,8 @@ class LibraryScannerTest {
         reads.clear()
         scanner().scan(force = true)
 
-        assertEquals(listOf("/m/a.flac", "/m/b.flac"), reads.map { it.first })
+        assertEquals(setOf("/m/a.flac", "/m/b.flac"), reads.map { it.first }.toSet())
+        assertEquals(2, reads.size)
         val a = tracks().getValue("/m/a.flac")
         assertEquals("New", a.title)
         assertEquals(200, a.mtimeSec)
@@ -373,7 +376,7 @@ class LibraryScannerTest {
         settings.setCharsetHint(CharsetHint.JAPANESE)
         discovered = listOf(file("/m/a.flac"))
         scanner().scan(force = true)
-        assertEquals(listOf("/m/a.flac" to "jp"), reads)
+        assertEquals(listOf("/m/a.flac" to "jp"), reads.toList())
     }
 
     @Test
