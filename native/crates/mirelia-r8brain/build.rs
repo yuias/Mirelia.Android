@@ -22,10 +22,12 @@ fn main() {
     build.compile("mirelia_r8b_shim");
 
     // Emitted after compile() so the link order is shim, c++_static, c++abi.
-    // c++_static does not pull in libc++abi.a by itself; it is found through the NDK
-    // library path that cargo-ndk passes to the linker.
+    // c++_static does not pull in libc++abi.a by itself. The library is named without a
+    // `static=` kind: rustc checks a static library's file against its own search path, which
+    // does not include the NDK sysroot, while the NDK linker resolves `-lc++abi` there and
+    // finds only the archive.
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android") {
-        println!("cargo:rustc-link-lib=static=c++abi");
+        println!("cargo:rustc-link-lib=c++abi");
     }
 
     println!("cargo:rerun-if-changed={shim}");
