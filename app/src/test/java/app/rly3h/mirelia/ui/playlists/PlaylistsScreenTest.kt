@@ -23,6 +23,7 @@ import app.rly3h.mirelia.MireliaApplication
 import app.rly3h.mirelia.R
 import app.rly3h.mirelia.library.SongItem
 import app.rly3h.mirelia.library.db.MireliaDatabase
+import app.rly3h.mirelia.playlist.LinkedSource
 import app.rly3h.mirelia.playlist.PlaylistItem
 import app.rly3h.mirelia.playlist.PlaylistRepository
 import app.rly3h.mirelia.ui.nav.PlaylistDetail
@@ -108,6 +109,26 @@ class PlaylistsScreenTest {
         waitForText("Road trip")
         assertEquals(listOf("Road trip"), runBlocking { repository.playlists.first() }.map { it.name })
         compose.onNodeWithText("0 songs").assertExists()
+    }
+
+    @Config(qualifiers = "w411dp-h1000dp")
+    @Test
+    fun listsPlaylistsAboveTheCreateAndLinkRows() {
+        val linked = listOf(LinkedSource(1, "content://a", isTree = false, displayName = "mix.m3u8", available = true))
+        compose.setContent {
+            MireliaTheme {
+                PlaylistsScreen(PlaylistsState(listOf(PlaylistItem(7, "Gym", 2)), linked), PlaylistsActions({}, {}, {}))
+            }
+        }
+
+        val tops = listOf(
+            "Gym",
+            "mix.m3u8",
+            string(R.string.new_playlist),
+            string(R.string.link_playlist_file),
+            string(R.string.link_playlist_folder),
+        ).map { compose.onNodeWithText(it).fetchSemanticsNode().boundsInRoot.top }
+        assertEquals(tops.sorted(), tops)
     }
 
     // A tall screen, so every row is composed. Not for the tests with a name dialog: under Robolectric

@@ -97,21 +97,21 @@ fun PlaylistsRoute(onOpenPlaylist: (Long) -> Unit, onOpenLinked: (Long) -> Unit,
     )
 }
 
-/** The internal playlists, then the linked files and folders, below the rows that create or link one. */
+/** The internal playlists, then the linked files and folders, above the rows that create or link one. */
 @Composable
 fun PlaylistsScreen(state: PlaylistsState, actions: PlaylistsActions) {
     var creating by rememberSaveable { mutableStateOf(false) }
     TabScaffold(R.string.tab_playlists, Playlists, actions.onOpenSettings) { padding ->
         LazyColumn(Modifier.padding(padding).fillMaxSize()) {
-            item { NewPlaylistRow(onClick = { creating = true }) }
-            item { ActionRow(R.string.link_playlist_file, actions.onLinkFile) }
-            item { ActionRow(R.string.link_playlist_folder, actions.onLinkFolder) }
             items(state.playlists.orEmpty(), key = { "playlist:${it.id}" }) { playlist ->
                 PlaylistRow(playlist, onClick = { actions.onOpen(playlist.id) })
             }
             items(state.linked, key = { "linked:${it.id}" }) { source ->
                 LinkedSourceRow(source, onClick = { actions.onOpenLinked(source.id) }, onRemove = { actions.onRemoveLinked(source.id) })
             }
+            item { NewPlaylistRow(onClick = { creating = true }) }
+            item { ActionRow(R.string.link_playlist_file, actions.onLinkFile) }
+            item { ActionRow(R.string.link_playlist_folder, actions.onLinkFolder) }
         }
     }
     if (creating) {
