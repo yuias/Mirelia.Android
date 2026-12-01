@@ -1,0 +1,33 @@
+use std::env;
+
+fn main() {
+    let manifest_dir = env::var("CARGO_MANIFEST_DIR").unwrap();
+    let r8brain_dir = format!("{manifest_dir}/../../third_party/r8brain-free-src");
+    let shim = "cpp/r8b_shim.cpp";
+
+    let mut build = cc::Build::new();
+    build
+        .cpp(true)
+        .std("c++17")
+        .file(shim)
+        .include(&r8brain_dir);
+
+    // cc links `c++_shared` on Android by default, which would need libc++_shared.so in
+    // the APK. libmirelia_android.so is the app's only native library, so the C++
+    // runtime can be linked statically instead.
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android") {
+        build.cpp_link_stdlib(Some("c++_static"));
+    }
+
+    build.compile("mirelia_r8b_shim");
+
+    // Emitted after compile() so the link order is shim, c++_static, c++abi.
+    // c++_static does not pull in libc++abi.a by itself; it is found through the NDK
+    // library path that cargo-ndk passes to the linker.
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android") {
+        println!("cargo:rustc-link-lib=static=c++abi");
+    }
+
+    println!("cargo:rerun-if-changed={shim}");
+    println!("cargo:rerun-if-changed={r8brain_dir}");
+}
