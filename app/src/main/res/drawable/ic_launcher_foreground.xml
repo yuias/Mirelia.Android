@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A play button inside a three-quarter progress ring, kept within the 66dp safe zone. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:pathData="M54,28a26,26 0,1 1,0 52a26,26 0,1 1,0 -52"
+        android:strokeWidth="4"
+        android:strokeColor="#2EFFFFFF" />
+    <path
+        android:pathData="M54,28A26,26 0,1 1,28 54"
+        android:strokeWidth="4"
+        android:strokeLineCap="round">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:type="linear"
+                android:startX="80"
+                android:startY="28"
+                android:endX="28"
+                android:endY="80">
+                <item android:offset="0" android:color="#FFC331EB" />
+                <item android:offset="1" android:color="#FF2B7CFC" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- The round join of a stroke in the same paint rounds the triangle's corners. -->
+    <path
+        android:pathData="M48,43L48,65L66,54Z"
+        android:strokeWidth="5"
+        android:strokeLineJoin="round">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="48"
+                android:startY="41"
+                android:endX="66"
+                android:endY="67">
+                <item android:offset="0" android:color="#FFFFFFFF" />
+                <item android:offset="1" android:color="#FFC2C7F9" />
+            </gradient>
+        </aapt:attr>
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:type="linear"
+                android:startX="48"
+                android:startY="41"
+                android:endX="66"
+                android:endY="67">
+                <item android:offset="0" android:color="#FFFFFFFF" />
+                <item android:offset="1" android:color="#FFC2C7F9" />
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>
