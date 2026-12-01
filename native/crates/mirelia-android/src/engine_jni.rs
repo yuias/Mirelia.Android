@@ -5,6 +5,7 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use jni::errors::ThrowRuntimeExAndDefault;
@@ -12,9 +13,12 @@ use jni::objects::{JClass, JIntArray, JLongArray, JPrimitiveArray, JString, Type
 use jni::sys::{jboolean, jfloat, jint, jlong};
 use jni::{Env, EnvUnowned, jni_mangle};
 use mirelia_audio::events::EngineEvent;
-use mirelia_audio::output::ShareMode;
+use mirelia_audio::output::{ShareMode, StreamFormat};
 use mirelia_audio::{Engine, EngineError, LoadParams, Position, Slot};
-use mirelia_out_aaudio::{AAudioBackend, OpenedStream, OutputControl, SampleFormat, WakeFn};
+use mirelia_out_aaudio::{
+    AAudioBackend, OpenedStream, OutputControl, ProbedOutput, SampleFormat, WakeFn,
+};
+use mirelia_r8brain::R8brainFactory;
 
 use crate::{ERR_INTERNAL, OK, engine_config, engine_result_code, wake_native};
 
@@ -26,11 +30,20 @@ const POSITION_LEN: usize = 5;
 const OUTPUT_INFO_LEN: usize = 8;
 /// `Long` values per event in `pollEvents`.
 const EVENT_LEN: usize = 4;
+/// Number of `Int` values `probeOutput` writes.
+const PROBE_LEN: usize = 2;
+/// Highest rate `setOutputRate` accepts: the engine's own limit for a convertible rate (it
+/// rejects sources above it with `Format`), so a fixed output rate never exceeds what the
+/// engine can convert to.
+const MAX_OUTPUT_RATE: i32 = 768_000;
 
 /// What the `Long` handle given to Kotlin points at.
 struct EngineHandle {
     engine: Mutex<Engine>,
     output: Arc<OutputControl>,
+    /// Fixed output rate for the next `openDevice`; 0 follows each source's rate. Written by
+    /// `setOutputRate` under the engine mutex, so it is never read half-way through an open.
+    output_rate: AtomicU32,
 }
 
 /// Sets `OutputControl`'s `play_out` flag for the lifetime of the guard and clears it on
@@ -65,13 +78,13 @@ unsafe fn handle_ref<'a>(handle: jlong) -> Option<&'a EngineHandle> {
     unsafe { (handle as *const EngineHandle).as_ref() }
 }
 
-/// Locks the engine and runs `f` on it, mapping the outcome to a result code. A panic, or a
-/// mutex poisoned by an earlier panic, gives `ERR_INTERNAL`.
+/// Locks the engine and runs `f` on it and the handle's other state, mapping the outcome to
+/// a result code. A panic, or a mutex poisoned by an earlier panic, gives `ERR_INTERNAL`.
 ///
 /// Inside `f`, create a [`PlayOutGuard`] first so it is dropped before the lock is released.
 fn call_engine(
     handle: jlong,
-    f: impl FnOnce(&mut Engine, &OutputControl) -> Result<(), EngineError>,
+    f: impl FnOnce(&mut Engine, &EngineHandle) -> Result<(), EngineError>,
 ) -> i32 {
     guarded(ERR_INTERNAL, || {
         // SAFETY: the Kotlin side passes only live handles (see `handle_ref`).
@@ -81,7 +94,7 @@ fn call_engine(
         let Ok(mut engine) = handle.engine.lock() else {
             return ERR_INTERNAL;
         };
-        match f(&mut engine, &handle.output) {
+        match f(&mut engine, handle) {
             Ok(()) => OK,
             Err(err) => engine_result_code(&err),
         }
@@ -103,6 +116,30 @@ fn parse_output_request(format: i32, device_id: i32) -> Result<(SampleFormat, i3
         return Err(ERR_INVALID_ARG);
     }
     Ok((format, device_id))
+}
+
+/// Validates a `setOutputRate` request: 0 follows the source, otherwise a rate up to
+/// `MAX_OUTPUT_RATE`. The error is the result code to return.
+fn parse_output_rate(rate: i32) -> Result<u32, i32> {
+    if (0..=MAX_OUTPUT_RATE).contains(&rate) {
+        Ok(rate.unsigned_abs())
+    } else {
+        Err(ERR_INVALID_ARG)
+    }
+}
+
+/// The format `open_device` is asked for. A rate fixes the output rate while the channel
+/// count (0) still follows each source; with no rate the output follows the source.
+fn desired_for(rate: u32) -> Option<StreamFormat> {
+    (rate != 0).then_some(StreamFormat {
+        sample_rate: rate,
+        channels: 0,
+    })
+}
+
+/// `[sampleRate, hwSampleRate]`.
+fn pack_probed(probed: ProbedOutput) -> [i32; PROBE_LEN] {
+    [probed.sample_rate, probed.hw_sample_rate]
 }
 
 /// `[state, token, frame, totalFrames, sampleRate]`.
@@ -164,10 +201,14 @@ pub fn create<'l>(_env: EnvUnowned<'l>, _class: JClass<'l>) -> jlong {
         let output = Arc::new(OutputControl::new());
         let wake: WakeFn = Arc::new(wake_native);
         let backend = AAudioBackend::new(Some(wake), output.clone());
-        let engine = Engine::new(engine_config(), Box::new(backend));
+        let mut engine = Engine::new(engine_config(), Box::new(backend));
+        // Selected once and never again: after a plugin failure the engine stays on its
+        // built-in resampler until the next `create`.
+        engine.set_resampler(Some(Arc::new(R8brainFactory)));
         let handle = Box::new(EngineHandle {
             engine: Mutex::new(engine),
             output,
+            output_rate: AtomicU32::new(0),
         });
         Box::into_raw(handle) as jlong
     })
@@ -190,8 +231,11 @@ pub fn destroy<'l>(_env: EnvUnowned<'l>, _class: JClass<'l>, handle: jlong) {
 
 #[jni_mangle("app.rly3h.mirelia.engine.NativeEngine")]
 pub fn open_device<'l>(_env: EnvUnowned<'l>, _class: JClass<'l>, handle: jlong) -> jint {
-    call_engine(handle, |engine, _| {
-        engine.open_device(None, None, ShareMode::Shared).map(drop)
+    call_engine(handle, |engine, handle| {
+        let desired = desired_for(handle.output_rate.load(Ordering::Relaxed));
+        engine
+            .open_device(None, desired, ShareMode::Shared)
+            .map(drop)
     })
 }
 
@@ -202,8 +246,8 @@ pub fn close_device<'l>(
     handle: jlong,
     play_out_tail: jboolean,
 ) {
-    call_engine(handle, |engine, output| {
-        let _flag = PlayOutGuard::set(output, play_out_tail);
+    call_engine(handle, |engine, handle| {
+        let _flag = PlayOutGuard::set(&handle.output, play_out_tail);
         engine.close_device();
         Ok(())
     });
@@ -240,9 +284,10 @@ pub fn load<'l>(
                 gain_db: 0.0,
                 user_token: token as u64,
             };
-            call_engine(handle, |engine, output| {
+            call_engine(handle, |engine, handle| {
                 // Only a Current load can drop a stream (on a format change).
-                let _flag = PlayOutGuard::set(output, play_out_tail && slot == Slot::Current);
+                let _flag =
+                    PlayOutGuard::set(&handle.output, play_out_tail && slot == Slot::Current);
                 engine.load(slot, params)
             })
         }))
@@ -362,11 +407,57 @@ pub fn set_output<'l>(
         };
         // Held under the engine mutex so a misuse of the single-thread rule cannot let
         // a concurrent stream open see the new format with the old device id.
-        call_engine(handle, |_, output| {
-            output.request(format, device_id);
+        call_engine(handle, |_, handle| {
+            handle.output.request(format, device_id);
             Ok(())
         })
     })
+}
+
+#[jni_mangle("app.rly3h.mirelia.engine.NativeEngine")]
+pub fn set_output_rate<'l>(
+    _env: EnvUnowned<'l>,
+    _class: JClass<'l>,
+    handle: jlong,
+    rate: jint,
+) -> jint {
+    guarded(ERR_INTERNAL, || {
+        let rate = match parse_output_rate(rate) {
+            Ok(rate) => rate,
+            Err(code) => return code,
+        };
+        // Under the engine mutex, like `set_output`, so a misuse of the single-thread rule
+        // cannot let `open_device` read a half-applied request.
+        call_engine(handle, |_, handle| {
+            handle.output_rate.store(rate, Ordering::Relaxed);
+            Ok(())
+        })
+    })
+}
+
+#[jni_mangle("app.rly3h.mirelia.engine.NativeEngine")]
+pub fn probe_output<'l>(
+    mut env: EnvUnowned<'l>,
+    _class: JClass<'l>,
+    device_id: jint,
+    out: JIntArray<'l>,
+) -> jint {
+    env.with_env_no_catch(|env| -> jni::errors::Result<jint> {
+        Ok(guarded(ERR_INTERNAL, || {
+            if device_id < 0 {
+                return ERR_INVALID_ARG;
+            }
+            // Needs no engine: the probe opens and closes its own stream.
+            match mirelia_out_aaudio::probe_output(device_id) {
+                Ok(probed) => {
+                    fill_array(env, &out, &pack_probed(probed));
+                    OK
+                }
+                Err(err) => engine_result_code(&EngineError::from(err)),
+            }
+        }))
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 #[jni_mangle("app.rly3h.mirelia.engine.NativeEngine")]
@@ -470,6 +561,38 @@ mod tests {
         }
         assert_eq!(parse_output_request(2, -1), Err(-1));
         assert_eq!(parse_output_request(2, i32::MIN), Err(-1));
+    }
+
+    #[test]
+    fn output_rate_request_accepts_zero_and_bounds() {
+        for rate in [0, 1, 48_000, 768_000] {
+            assert_eq!(parse_output_rate(rate), Ok(rate.unsigned_abs()), "{rate}");
+        }
+        for rate in [-1, 768_001, i32::MIN, i32::MAX] {
+            assert_eq!(parse_output_rate(rate), Err(-1), "{rate}");
+        }
+    }
+
+    #[test]
+    fn desired_format_follows_source_at_zero() {
+        assert_eq!(desired_for(0), None);
+        // A fixed rate leaves the channel count (0) to the source.
+        assert_eq!(
+            desired_for(96_000),
+            Some(StreamFormat {
+                sample_rate: 96_000,
+                channels: 0,
+            })
+        );
+    }
+
+    #[test]
+    fn packs_probed_output() {
+        let probed = ProbedOutput {
+            sample_rate: 44_100,
+            hw_sample_rate: 48_000,
+        };
+        assert_eq!(pack_probed(probed), [44_100, 48_000]);
     }
 
     #[test]

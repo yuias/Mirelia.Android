@@ -318,6 +318,7 @@ dependencies = [
  "jni",
  "mirelia-audio",
  "mirelia-out-aaudio",
+ "mirelia-r8brain",
  "mirelia-tags",
 ]
 

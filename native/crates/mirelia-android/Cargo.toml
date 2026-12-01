@@ -12,4 +12,5 @@ crate-type = ["cdylib", "rlib"]
 mirelia-audio.workspace = true
 mirelia-out-aaudio = { path = "../mirelia-out-aaudio" }
 mirelia-tags = { path = "../mirelia-tags" }
+mirelia-r8brain = { path = "../mirelia-r8brain" }
 jni.workspace = true

@@ -41,9 +41,9 @@ pub fn engine_config() -> EngineConfig {
     EngineConfig {
         target_latency_ms: 0,
         decode_ahead_ms: 2000,
-        // Only consulted when `open_device` gets a fixed `desired` format. This crate always
-        // passes `None`, so the output follows each source and the engine never resamples.
-        // The value is irrelevant here.
+        // Only consulted when `open_device` gets a fixed `desired` format, which happens
+        // once the app has requested an output rate with `setOutputRate`. It must stay
+        // `true`: otherwise `load` rejects every track at another rate with `Format`.
         allow_resample: true,
         // The engine only passes this flag to backends. This backend converts to integer
         // without dither, which is exact for 16/24-bit sources, and `Off` records that. The
@@ -144,6 +144,11 @@ mod tests {
         for (err, code) in &cases {
             assert_eq!(engine_result_code(err), *code, "{err:?}");
         }
+    }
+
+    #[test]
+    fn engine_config_allows_resampling() {
+        assert!(engine_config().allow_resample);
     }
 
     #[test]

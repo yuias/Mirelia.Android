@@ -63,6 +63,9 @@ androidComponents {
                 fileTree(nativeWorkspace) {
                     include(
                         "**/*.rs",
+                        "crates/**/*.cpp",
+                        "crates/**/*.h",
+                        "third_party/**",
                         "**/Cargo.toml",
                         "Cargo.lock",
                         ".cargo/config.toml",
