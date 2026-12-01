@@ -1,10 +1,14 @@
 package app.rly3h.mirelia
 
 import android.content.Context
+import android.media.AudioManager
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.preferencesDataStoreFile
 import androidx.room.Room
+import app.rly3h.mirelia.engine.AndroidAudioRouteSource
 import app.rly3h.mirelia.engine.OutputStatus
+import app.rly3h.mirelia.engine.UsbDacOptions
+import app.rly3h.mirelia.engine.usbDacOptionsFlow
 import app.rly3h.mirelia.library.ArtworkSource
 import app.rly3h.mirelia.library.LibraryRepository
 import app.rly3h.mirelia.library.LibraryScanner
@@ -18,6 +22,8 @@ import app.rly3h.mirelia.playlist.M3uSources
 import app.rly3h.mirelia.playlist.PlaylistRepository
 import app.rly3h.mirelia.playlist.SafDocumentAccess
 import app.rly3h.mirelia.settings.SettingsStore
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 
@@ -25,6 +31,13 @@ import kotlinx.coroutines.flow.first
 class AppGraph(private val context: Context) {
     /** The output the playback service last published; the service and the UI share one process. */
     val outputStatus = MutableStateFlow(OutputStatus.NONE)
+
+    /**
+     * The connected USB DAC's options for the Settings pickers. Each call builds its own route
+     * source, because a source holds one listener and the playback service's instance owns its own.
+     */
+    fun usbDacOptions(): Flow<UsbDacOptions?> =
+        usbDacOptionsFlow(AndroidAudioRouteSource(context.getSystemService(AudioManager::class.java)), Dispatchers.IO)
 
     val settingsStore: SettingsStore by lazy {
         SettingsStore(
