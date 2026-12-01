@@ -56,6 +56,41 @@ class OutputIndicatorTest {
     }
 
     @Test
+    fun engineResampledLabelShowsSourceThenHardwareRate() {
+        val status = OutputStatus(OutputPath.RESAMPLED, OutputPlan.DEFAULT, info(48_000), sourceRate = 44_100)
+        assertEquals("44.1 → 48 kHz", outputLabel(status, "Bit-perfect"))
+    }
+
+    @Test
+    fun fixedRateLabelShowsEveryConversion() {
+        val status = OutputStatus(OutputPath.RESAMPLED, OutputPlan.DEFAULT, info(96_000, hwRate = 48_000), sourceRate = 44_100)
+        assertEquals("44.1 → 96 → 48 kHz", outputLabel(status, "Bit-perfect"))
+    }
+
+    @Test
+    fun usbResampledLabelShowsTargetEntry() {
+        val entry = MixerEntry(96_000, 2, 3, PcmFormat.I24_PACKED, bitPerfect = true)
+        val plan = OutputPlan(PcmFormat.I24_PACKED, 7, entry, engineResample = true, fixedRate = 96_000)
+        val status = OutputStatus(OutputPath.RESAMPLED, plan, info(96_000), sourceRate = 44_100)
+        assertEquals("44.1 → 24/96", outputLabel(status, "Bit-perfect"))
+    }
+
+    @Test
+    fun passthroughMixerWithOtherHardwareRateKeepsTwoRates() {
+        val entry = MixerEntry(44_100, 2, 3, PcmFormat.I16, bitPerfect = true)
+        val status = OutputStatus(OutputPath.RESAMPLED, OutputPlan(PcmFormat.I16, 7, entry), info(44_100, hwRate = 48_000))
+        assertEquals("44.1 → 48 kHz", outputLabel(status, "Bit-perfect"))
+    }
+
+    @Test
+    fun mixerStreamRateBeforeAnotherHardwareRateKeepsTheUnit() {
+        val entry = MixerEntry(96_000, 2, 3, PcmFormat.I24_PACKED, bitPerfect = true)
+        val plan = OutputPlan(PcmFormat.I24_PACKED, 7, entry, engineResample = true, fixedRate = 96_000)
+        val status = OutputStatus(OutputPath.RESAMPLED, plan, info(96_000, hwRate = 48_000), sourceRate = 44_100)
+        assertEquals("44.1 → 24/96 → 48 kHz", outputLabel(status, "Bit-perfect"))
+    }
+
+    @Test
     fun labelIgnoresTheDefaultLocale() {
         val saved = Locale.getDefault()
         try {

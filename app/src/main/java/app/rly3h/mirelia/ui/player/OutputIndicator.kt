@@ -31,7 +31,10 @@ fun OutputIndicator(status: OutputStatus, modifier: Modifier = Modifier) {
  *
  * - bit-perfect: `Bit-perfect · 24/96`, the plan's bit count over the stream rate in kHz
  * - native rate: `96 kHz`
- * - resampled: `44.1 → 48 kHz`, the stream rate then the hardware rate
+ * - resampled: every conversion as source → stream → hardware rate, a rate equal to the one
+ *   before it dropped (`44.1 → 48 kHz`, `44.1 → 96 → 48 kHz`). The stream rate reads
+ *   `bits/kHz` when the plan has a mixer (`44.1 → 24/96`). An unknown source rate (0) counts
+ *   as the stream rate. The text never says "Bit-perfect", so it cannot be read as such.
  */
 fun outputLabel(status: OutputStatus, bitPerfect: String): String? {
     val info = status.info ?: return null
@@ -39,9 +42,23 @@ fun outputLabel(status: OutputStatus, bitPerfect: String): String? {
         OutputPath.NONE -> null
         OutputPath.BIT_PERFECT -> status.plan?.let { "$bitPerfect · ${it.format.bits}/${kHz(info.sampleRate)}" }
         OutputPath.NATIVE_RATE -> "${kHz(info.sampleRate)} kHz"
-        OutputPath.RESAMPLED -> "${kHz(info.sampleRate)} → ${kHz(info.hwSampleRate)} kHz"
+        OutputPath.RESAMPLED -> {
+            val source = status.sourceRate.takeIf { it > 0 } ?: info.sampleRate
+            val streamBits = status.plan?.takeIf { it.mixer != null }?.format?.bits
+            // Dedupe on the rate, not the text: `24/96` and a hardware `96` are the same rate.
+            val steps = mutableListOf(source to kHz(source))
+            for ((hz, text) in listOf(
+                info.sampleRate to (streamBits?.let { "$it/${kHz(info.sampleRate)}" } ?: kHz(info.sampleRate)),
+                info.hwSampleRate to kHz(info.hwSampleRate),
+            )) {
+                if (hz != steps.last().first) steps += hz to text
+            }
+            val label = steps.joinToString(" → ") { it.second }
+            val (lastHz, lastText) = steps.last()
+            if (lastText == kHz(lastHz)) "$label kHz" else label
+        }
     }
 }
 
 /** [hz] in kHz without a trailing `.0` (`44100` is `44.1`, `96000` is `96`), whatever the locale. */
-private fun kHz(hz: Int): String = BigDecimal(hz).movePointLeft(3).stripTrailingZeros().toPlainString()
+internal fun kHz(hz: Int): String = BigDecimal(hz).movePointLeft(3).stripTrailingZeros().toPlainString()
