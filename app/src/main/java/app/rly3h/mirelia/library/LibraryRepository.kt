@@ -27,13 +27,17 @@ data class SongItem(
     val id: Long = 0,
 )
 
-/** One album. [artworkPath] is the path of its first track that has artwork, if any. */
+/**
+ * One album. [artworkPath] is the path of its first track that has artwork, if any; [year] is
+ * the earliest year among its tracks.
+ */
 data class AlbumItem(
     val albumKey: String,
     val title: String?,
     val artist: String?,
     val trackCount: Int,
     val artworkPath: String?,
+    val year: Int? = null,
 )
 
 data class ArtistItem(
@@ -63,6 +67,20 @@ class LibraryRepository(private val dao: TrackDao) {
     /** Every track listed under this artist, ordered by album, disc, track number, then title. */
     fun artistTracks(artistKey: String): Flow<List<SongItem>> = dao.artistTracks(artistKey).mapRows(TrackEntity::toSongItem)
 
+    /** Every track of these albums: the albums in the given order, each in [albumTracks] order. */
+    suspend fun tracksOfAlbums(albumKeys: List<String>): List<SongItem> =
+        inKeyOrder(albumKeys, dao.tracksOfAlbums(albumKeys), TrackEntity::albumKey)
+
+    /** Every track of these artists: the artists in the given order, each in [artistTracks] order. */
+    suspend fun tracksOfArtists(artistKeys: List<String>): List<SongItem> =
+        inKeyOrder(artistKeys, dao.tracksOfArtists(artistKeys), TrackEntity::artistKey)
+
+    // groupBy keeps each group in the database's order.
+    private fun inKeyOrder(keys: List<String>, rows: List<TrackEntity>, key: (TrackEntity) -> String): List<SongItem> {
+        val byKey = rows.groupBy(key)
+        return keys.flatMap { byKey[it].orEmpty() }.map(TrackEntity::toSongItem)
+    }
+
     private fun <T, R> Flow<List<T>>.mapRows(transform: (T) -> R): Flow<List<R>> =
         map { rows -> rows.map(transform) }.flowOn(Dispatchers.Default)
 
@@ -72,6 +90,7 @@ class LibraryRepository(private val dao: TrackDao) {
         artist = row.artist?.takeIf { it.isNotBlank() },
         trackCount = row.trackCount,
         artworkPath = row.artworkPath,
+        year = row.year,
     )
 
     private fun artistItem(row: ArtistRow) = ArtistItem(

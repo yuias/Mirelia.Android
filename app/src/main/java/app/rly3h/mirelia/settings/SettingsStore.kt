@@ -7,6 +7,10 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import app.rly3h.mirelia.engine.OutputSelection
+import app.rly3h.mirelia.library.AlbumSortField
+import app.rly3h.mirelia.library.ArtistSortField
+import app.rly3h.mirelia.library.SongSortField
+import app.rly3h.mirelia.library.SortOrder
 import java.util.Locale
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -127,6 +131,30 @@ class SettingsStore(private val dataStore: DataStore<Preferences>) {
         dataStore.edit { it[OTHER_OUTPUT_RATE] = hz }
     }
 
+    val songSort: Flow<SortOrder<SongSortField>> = sortOrder(SONG_SORT, SongSortField.TITLE)
+
+    suspend fun setSongSort(order: SortOrder<SongSortField>) = setSortOrder(SONG_SORT, order)
+
+    val albumSort: Flow<SortOrder<AlbumSortField>> = sortOrder(ALBUM_SORT, AlbumSortField.TITLE)
+
+    suspend fun setAlbumSort(order: SortOrder<AlbumSortField>) = setSortOrder(ALBUM_SORT, order)
+
+    val artistSort: Flow<SortOrder<ArtistSortField>> = sortOrder(ARTIST_SORT, ArtistSortField.NAME)
+
+    suspend fun setArtistSort(order: SortOrder<ArtistSortField>) = setSortOrder(ARTIST_SORT, order)
+
+    // Stored as "FIELD" or "FIELD,desc". A field this version does not know reads as the default.
+    private inline fun <reified F : Enum<F>> sortOrder(key: Preferences.Key<String>, default: F): Flow<SortOrder<F>> =
+        dataStore.data.map { prefs ->
+            val parts = prefs[key]?.split(',').orEmpty()
+            val field = enumValues<F>().firstOrNull { it.name == parts.firstOrNull() }
+            if (field == null) SortOrder(default) else SortOrder(field, descending = parts.getOrNull(1) == "desc")
+        }
+
+    private suspend fun setSortOrder(key: Preferences.Key<String>, order: SortOrder<*>) {
+        dataStore.edit { it[key] = order.field.name + if (order.descending) ",desc" else "" }
+    }
+
     /** MediaStore generation per volume name at the last completed scan. */
     suspend fun mediaGenerations(): Map<String, Long> =
         dataStore.data.first()[MEDIA_GENERATIONS]?.let { json.decodeFromString<Map<String, Long>>(it) }
@@ -162,5 +190,8 @@ class SettingsStore(private val dataStore: DataStore<Preferences>) {
         private val USB_OUTPUT_BITS = intPreferencesKey("usb_output_bits")
         private val ENGINE_RESAMPLE_OTHER = booleanPreferencesKey("engine_resample_other")
         private val OTHER_OUTPUT_RATE = intPreferencesKey("other_output_rate")
+        private val SONG_SORT = stringPreferencesKey("song_sort")
+        private val ALBUM_SORT = stringPreferencesKey("album_sort")
+        private val ARTIST_SORT = stringPreferencesKey("artist_sort")
     }
 }

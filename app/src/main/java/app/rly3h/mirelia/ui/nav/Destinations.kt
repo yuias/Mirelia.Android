@@ -85,12 +85,12 @@ fun mireliaEntries(
     }
     entry<Albums> {
         LibraryGate(audioGranted, onRequestAudio) {
-            AlbumsRoute(onOpenAlbum = { onOpen(AlbumDetail(it)) }, onOpenSettings = onOpenSettings)
+            AlbumsRoute(onOpenAlbum = { onOpen(AlbumDetail(it)) }, onPlay = onPlay, onOpenSettings = onOpenSettings)
         }
     }
     entry<Artists> {
         LibraryGate(audioGranted, onRequestAudio) {
-            ArtistsRoute(onOpenArtist = { onOpen(ArtistDetail(it)) }, onOpenSettings = onOpenSettings)
+            ArtistsRoute(onOpenArtist = { onOpen(ArtistDetail(it)) }, onPlay = onPlay, onOpenSettings = onOpenSettings)
         }
     }
     entry<Playlists> {

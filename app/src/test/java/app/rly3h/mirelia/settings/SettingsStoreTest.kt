@@ -4,6 +4,10 @@ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import app.rly3h.mirelia.library.AlbumSortField
+import app.rly3h.mirelia.library.ArtistSortField
+import app.rly3h.mirelia.library.SongSortField
+import app.rly3h.mirelia.library.SortOrder
 import java.util.Locale
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -60,6 +64,26 @@ class SettingsStoreTest {
             }
         }
         assertEquals(valid, store.remaps.first())
+    }
+
+    @Test
+    fun sortOrdersRoundTripAndFallBackToDefaults() = runTest {
+        val dataStore = dataStore()
+        val store = SettingsStore(dataStore)
+        assertEquals(SortOrder(SongSortField.TITLE), store.songSort.first())
+        assertEquals(SortOrder(AlbumSortField.TITLE), store.albumSort.first())
+        assertEquals(SortOrder(ArtistSortField.NAME), store.artistSort.first())
+
+        store.setSongSort(SortOrder(SongSortField.YEAR, descending = true))
+        store.setAlbumSort(SortOrder(AlbumSortField.ARTIST))
+        store.setArtistSort(SortOrder(ArtistSortField.NAME, descending = true))
+        assertEquals(SortOrder(SongSortField.YEAR, descending = true), store.songSort.first())
+        assertEquals(SortOrder(AlbumSortField.ARTIST), store.albumSort.first())
+        assertEquals(SortOrder(ArtistSortField.NAME, descending = true), store.artistSort.first())
+
+        // A field written by another version reads as the default.
+        dataStore.edit { it[stringPreferencesKey("song_sort")] = "RATING,desc" }
+        assertEquals(SortOrder(SongSortField.TITLE), store.songSort.first())
     }
 
     @Test

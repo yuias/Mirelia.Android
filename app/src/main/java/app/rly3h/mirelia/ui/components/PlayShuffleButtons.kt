@@ -1,6 +1,7 @@
 package app.rly3h.mirelia.ui.components
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -20,25 +21,32 @@ import kotlin.random.Random
 /** Starts playback: replace the queue with `paths`, start at `index`, and turn shuffle `shuffle` on or off. */
 typealias PlayPaths = (paths: List<String>, index: Int, shuffle: Boolean) -> Unit
 
-/**
- * The Play and Shuffle pair above a list. Play starts [paths] from the top; Shuffle starts at a
- * random entry, because the shuffled order always begins with the entry it was started from.
- */
+/** Plays [paths] from the top, or shuffled from a random entry, because the shuffled order always begins with the entry it was started from. */
+fun PlayPaths.playAll(paths: List<String>, shuffle: Boolean) {
+    if (paths.isEmpty()) return
+    this(paths, if (shuffle) Random.nextInt(paths.size) else 0, shuffle)
+}
+
+/** The Play and Shuffle pair above a list of [paths]. */
 @Composable
 fun PlayShuffleButtons(paths: List<String>, onPlay: PlayPaths, modifier: Modifier = Modifier) {
-    Row(
-        modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Button(onClick = { onPlay(paths, 0, false) }, Modifier.weight(1f), enabled = paths.isNotEmpty()) {
+    PlayShuffleButtons(paths.isNotEmpty(), { shuffle -> onPlay.playAll(paths, shuffle) }, modifier)
+}
+
+/** The Play and Shuffle pair, for a list whose tracks are only collected when one is pressed. */
+@Composable
+fun PlayShuffleButtons(
+    enabled: Boolean,
+    onPlay: (shuffle: Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    contentPadding: PaddingValues = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+) {
+    Row(modifier.padding(contentPadding), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Button(onClick = { onPlay(false) }, Modifier.weight(1f), enabled = enabled) {
             Icon(painterResource(R.drawable.ic_play), null, Modifier.size(ButtonDefaults.IconSize))
             Text(stringResource(R.string.play), Modifier.padding(start = ButtonDefaults.IconSpacing))
         }
-        FilledTonalButton(
-            onClick = { onPlay(paths, Random.nextInt(paths.size), true) },
-            Modifier.weight(1f),
-            enabled = paths.isNotEmpty(),
-        ) {
+        FilledTonalButton(onClick = { onPlay(true) }, Modifier.weight(1f), enabled = enabled) {
             Icon(painterResource(R.drawable.ic_shuffle), null, Modifier.size(ButtonDefaults.IconSize))
             Text(stringResource(R.string.shuffle), Modifier.padding(start = ButtonDefaults.IconSpacing))
         }

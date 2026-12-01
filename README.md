@@ -13,6 +13,7 @@ Compose.
 - Output rate, bit depth and in-app resampling (r8brain) can be chosen in Settings.
 - Gapless playback, shuffle and repeat. The queue is saved and resumed after the app is closed.
 - Songs, albums, artists and playlists. M3U files and folders can be linked or imported as playlists.
+- Songs, albums and artists can be searched and sorted. The results of a search can be played as a queue.
 - Tag text in legacy encodings (Japanese, Chinese, Korean, Cyrillic, Western) can be decoded with a chosen hint.
 
 ## Requirements

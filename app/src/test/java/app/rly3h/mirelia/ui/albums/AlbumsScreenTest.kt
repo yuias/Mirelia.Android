@@ -6,7 +6,13 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsNotFocused
+import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -82,6 +88,23 @@ class AlbumsScreenTest {
     }
 
     @Test
+    fun playButtonsAppearOnlyWhileSearching() {
+        val albums = listOf(AlbumItem("a", "First Album", "First Artist", 3, artworkPath = null))
+        val played = mutableListOf<Boolean>()
+        compose.setContent {
+            MireliaTheme { AlbumsScreen(AlbumsState(albums), AlbumsActions({}, {}, onPlayListed = { played += it })) }
+        }
+        compose.onNodeWithText(string(R.string.play)).assertDoesNotExist()
+
+        compose.onNodeWithContentDescription(string(R.string.search)).performClick()
+        compose.onNode(hasSetTextAction()).performTextInput("first")
+        compose.onNodeWithText(string(R.string.play)).performClick()
+        compose.onNodeWithText(string(R.string.shuffle)).performClick()
+
+        assertEquals(listOf(false, true), played)
+    }
+
+    @Test
     fun gridLabelsMissingNames() {
         val albums = listOf(AlbumItem("b", null, null, 1, artworkPath = null))
         compose.setContent {
@@ -111,6 +134,29 @@ class AlbumsScreenTest {
         assertEquals(listOf<NavKey>(Albums, key), backStack.toList())
         compose.onNodeWithTag(screenTag(key)).assertExists()
         waitForText("Opening")
+    }
+
+    @Test
+    fun searchSurvivesOpeningAnAlbumWithoutRefocusing() {
+        val graph = (ApplicationProvider.getApplicationContext<Context>() as MireliaApplication).graph
+        runBlocking {
+            graph.trackDao.upsertAll(listOf(testTrack("/music/a/1.flac", "Opening", "Band", "Album A", trackNumber = 1)))
+        }
+        val backStack = NavBackStack<NavKey>(Albums)
+        compose.setContent {
+            MireliaTheme { AppShell(PlayerUiState(), true, {}, {}, {}, backStack = backStack) }
+        }
+        waitForText("Album A")
+
+        compose.onNodeWithContentDescription(string(R.string.search)).performClick()
+        compose.onNode(hasSetTextAction()).assertIsFocused().performTextInput("album")
+        compose.onNodeWithText("Album A").performClick()
+        waitForText("Opening")
+        backStack.removeLastOrNull()
+        waitForText("Album A")
+
+        // The query and its field come back, but the keyboard stays down until the field is tapped.
+        compose.onNode(hasSetTextAction()).assertTextEquals("album").assertIsNotFocused()
     }
 
     private fun insertUnorderedAlbum(): String {

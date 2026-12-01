@@ -2,10 +2,17 @@ package app.rly3h.mirelia.ui.songs
 
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isSelected
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performClick
 import app.rly3h.mirelia.R
 import app.rly3h.mirelia.library.SongItem
+import app.rly3h.mirelia.library.SongSortField
+import app.rly3h.mirelia.library.SortOrder
 import app.rly3h.mirelia.ui.theme.MireliaTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -35,6 +42,9 @@ class SongsScreenTest {
         artworkPath = null,
     )
 
+    private val queries = mutableListOf<String>()
+    private val sorts = mutableListOf<SortOrder<SongSortField>>()
+
     private fun setScreen(state: SongsState) {
         compose.setContent {
             MireliaTheme {
@@ -44,6 +54,8 @@ class SongsScreenTest {
                         onPlay = { paths, index, shuffle -> played += Played(paths, index, shuffle) },
                         onRefresh = {},
                         onOpenSettings = {},
+                        onQueryChange = { queries += it },
+                        onSortChange = { sorts += it },
                     ),
                 )
             }
@@ -110,5 +122,46 @@ class SongsScreenTest {
         setScreen(SongsState(songs = null))
 
         compose.onNodeWithText(string(R.string.no_songs)).assertDoesNotExist()
+    }
+
+    @Test
+    fun searchFieldReportsQueryAndClosingClearsIt() {
+        setScreen(SongsState(listOf(song(1))))
+
+        compose.onNodeWithContentDescription(string(R.string.search)).performClick()
+        compose.onNode(hasSetTextAction()).performTextInput("abc")
+        compose.waitForIdle()
+        assertEquals("abc", queries.last())
+
+        compose.onNodeWithContentDescription(string(R.string.back)).performClick()
+        compose.waitForIdle()
+        assertEquals("", queries.last())
+        compose.onNode(hasSetTextAction()).assertDoesNotExist()
+        compose.onNodeWithContentDescription(string(R.string.search)).assertExists()
+    }
+
+    @Test
+    fun emptyResultSaysNoResultsWhileSearching() {
+        setScreen(SongsState(emptyList()))
+        compose.onNodeWithText(string(R.string.no_songs)).assertExists()
+
+        compose.onNodeWithContentDescription(string(R.string.search)).performClick()
+        compose.onNode(hasSetTextAction()).performTextInput("x")
+
+        compose.onNodeWithText(string(R.string.no_results)).assertExists()
+    }
+
+    @Test
+    fun sortMenuMarksCurrentOrderAndReportsChoices() {
+        setScreen(SongsState(listOf(song(1)), sort = SortOrder(SongSortField.TITLE)))
+
+        compose.onNodeWithContentDescription(string(R.string.sort)).performClick()
+        compose.onNode(hasText(string(R.string.sort_title)) and isSelected()).assertExists()
+        compose.onNode(hasText(string(R.string.sort_ascending)) and isSelected()).assertExists()
+        compose.onNodeWithText(string(R.string.sort_year)).performClick()
+        compose.onNodeWithContentDescription(string(R.string.sort)).performClick()
+        compose.onNodeWithText(string(R.string.sort_descending)).performClick()
+
+        assertEquals(listOf(SortOrder(SongSortField.YEAR), SortOrder(SongSortField.TITLE, descending = true)), sorts)
     }
 }

@@ -19,6 +19,8 @@ data class AlbumRow(
     val trackCount: Int,
     /** Path of the first track (in disc and track order) that has artwork, if any. */
     val artworkPath: String?,
+    /** The earliest year among the tracks. */
+    val year: Int?,
 )
 
 /** One artist: the tracks sharing an `artistKey`. */
@@ -91,6 +93,7 @@ abstract class TrackDao {
                MAX(t.album) AS album,
                COALESCE(MAX(t.albumArtist), MAX(t.artist)) AS artist,
                COUNT(*) AS trackCount,
+               MIN(t.year) AS year,
                (SELECT a.path FROM tracks a
                  WHERE a.albumKey = t.albumKey AND a.hasArtwork = 1
                  ORDER BY COALESCE(a.discNumber, 0), COALESCE(a.trackNumber, 0), a.id
@@ -129,6 +132,7 @@ abstract class TrackDao {
                MAX(t.album) AS album,
                COALESCE(MAX(t.albumArtist), MAX(t.artist)) AS artist,
                COUNT(*) AS trackCount,
+               MIN(t.year) AS year,
                (SELECT a.path FROM tracks a
                  WHERE a.albumKey = t.albumKey AND a.hasArtwork = 1
                  ORDER BY COALESCE(a.discNumber, 0), COALESCE(a.trackNumber, 0), a.id
@@ -149,6 +153,31 @@ abstract class TrackDao {
         """,
     )
     abstract fun artistTracks(artistKey: String): Flow<List<TrackEntity>>
+
+    /** The tracks of these albums, each album's in [albumTracks] order; the albums come in no particular order. */
+    suspend fun tracksOfAlbums(albumKeys: List<String>): List<TrackEntity> =
+        albumKeys.chunked(CHUNK).flatMap { tracksOfAlbumsChunk(it) }
+
+    @Query(
+        """
+        SELECT * FROM tracks WHERE albumKey IN (:albumKeys)
+        ORDER BY COALESCE(discNumber, 0), COALESCE(trackNumber, 0), title COLLATE NOCASE, id
+        """,
+    )
+    protected abstract suspend fun tracksOfAlbumsChunk(albumKeys: List<String>): List<TrackEntity>
+
+    /** The tracks of these artists, each artist's in [artistTracks] order; the artists come in no particular order. */
+    suspend fun tracksOfArtists(artistKeys: List<String>): List<TrackEntity> =
+        artistKeys.chunked(CHUNK).flatMap { tracksOfArtistsChunk(it) }
+
+    @Query(
+        """
+        SELECT * FROM tracks WHERE artistKey IN (:artistKeys)
+        ORDER BY album COLLATE NOCASE, COALESCE(discNumber, 0), COALESCE(trackNumber, 0),
+                 title COLLATE NOCASE, id
+        """,
+    )
+    protected abstract suspend fun tracksOfArtistsChunk(artistKeys: List<String>): List<TrackEntity>
 
     /** The tracks with these paths, in no particular order. */
     suspend fun byPaths(paths: List<String>): List<TrackEntity> =
