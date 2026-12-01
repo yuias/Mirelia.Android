@@ -124,14 +124,16 @@ class OutputRouteTest {
     }
 
     @Test
-    fun usbWithoutMatchingEntryGivesFloatOnUsbDevice() {
-        val source = FakeSource(entries = listOf(entry(96_000, PcmFormat.I24_PACKED, bitPerfect = true)))
+    fun usbWithoutMatchingEntryResamplesIntoListedEntry() {
+        val listed = entry(96_000, PcmFormat.I24_PACKED, bitPerfect = true)
+        val source = FakeSource(entries = listOf(listed))
 
-        // Known format with no matching entry, and an unreadable format.
+        // A known format with no exact match is resampled into the listed entry.
         assertEquals(
-            OutputPlan(PcmFormat.FLOAT, 7, null),
+            OutputPlan(PcmFormat.I24_PACKED, 7, listed, engineResample = true, fixedRate = 96_000),
             OutputRouteController(source, FakeFormats(track())).planFor("/music/a.flac"),
         )
+        // An unreadable format stays FLOAT without a mixer.
         assertEquals(
             OutputPlan(PcmFormat.FLOAT, 7, null),
             OutputRouteController(source, FakeFormats(null)).planFor("/music/a.flac"),

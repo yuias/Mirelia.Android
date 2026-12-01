@@ -47,7 +47,8 @@ internal fun TagResult.toTrackFormat(): TrackFormat? {
 
 /**
  * Plans the output for USB devices: a bit-perfect or native-rate mixer entry when the track
- * matches one, FLOAT otherwise. Every call comes from the engine thread, which owns [remembered].
+ * matches one, an engine-resampling plan into a listed entry when it does not, FLOAT when no
+ * entry can take it. Every call comes from the engine thread, which owns [remembered].
  */
 class OutputRouteController(
     private val source: AudioRouteSource,
