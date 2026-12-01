@@ -90,6 +90,14 @@ val rustcVersionOutput = providers.exec {
 }.standardOutput.asText
 androidComponents {
     onVariants { variant ->
+        // An unsigned release keeps a distinct name so it cannot be mistaken for an installable build.
+        val apkName = when {
+            variant.buildType == "debug" -> "mirelia.debug.apk"
+            releaseStoreFile != null -> "mirelia.apk"
+            else -> "mirelia-unsigned.apk"
+        }
+        variant.outputs.forEach { it.outputFileName.set(apkName) }
+
         val cargoTask = tasks.register<CargoNdkTask>(
             "cargoNdk${variant.name.replaceFirstChar { it.uppercase() }}",
         ) {
