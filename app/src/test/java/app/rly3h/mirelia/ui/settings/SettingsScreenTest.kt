@@ -1,15 +1,28 @@
 package app.rly3h.mirelia.ui.settings
 
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import app.rly3h.mirelia.R
+import app.rly3h.mirelia.engine.UsbDacOptions
 import app.rly3h.mirelia.settings.CharsetHint
 import app.rly3h.mirelia.settings.RootRemap
 import app.rly3h.mirelia.settings.SettingsStore
@@ -23,11 +36,13 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -81,7 +96,7 @@ class SettingsScreenTest {
         waitFor("\"$text\" appearing") { compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
 
     private fun show(scan: suspend (Boolean) -> Unit = {}): SettingsViewModel {
-        val viewModel = SettingsViewModel(settings, scan)
+        val viewModel = SettingsViewModel(settings, flowOf(null), scan)
         compose.setContent {
             val state by viewModel.state.collectAsState()
             MireliaTheme {
@@ -93,12 +108,58 @@ class SettingsScreenTest {
                         onDeleteRemap = viewModel::deleteRemap,
                         onSetCharsetHint = viewModel::setCharsetHint,
                         onRescan = viewModel::rescan,
+                        onSetUsbOutputRate = viewModel::setUsbOutputRate,
+                        onSetUsbOutputBits = viewModel::setUsbOutputBits,
+                        onSetEngineResampleOther = viewModel::setEngineResampleOther,
+                        onSetOtherOutputRate = viewModel::setOtherOutputRate,
                     ),
                 )
             }
         }
         return viewModel
     }
+
+    /** The calls the output settings made, as `name(value)`. */
+    private val calls = CopyOnWriteArrayList<String>()
+
+    private fun showState(initial: SettingsState): MutableState<SettingsState> {
+        val state = mutableStateOf(initial)
+        compose.setContent {
+            MireliaTheme {
+                SettingsScreen(
+                    state.value,
+                    SettingsActions(
+                        onBack = {},
+                        onSaveRemap = { _, _ -> },
+                        onDeleteRemap = {},
+                        onSetCharsetHint = {},
+                        onRescan = {},
+                        onSetUsbOutputRate = { calls += "usbRate($it)" },
+                        onSetUsbOutputBits = { calls += "usbBits($it)" },
+                        onSetEngineResampleOther = { calls += "resampleOther($it)" },
+                        onSetOtherOutputRate = { calls += "otherRate($it)" },
+                    ),
+                )
+            }
+        }
+        return state
+    }
+
+    // The list is lazy, so a row below the fold exists only after it is scrolled to.
+    private fun scrollTo(text: String) {
+        compose.onNode(hasScrollAction()).performScrollToNode(hasText(text))
+    }
+
+    /** The row labelled [label] in the group under [header]: the first match after the header. */
+    private fun row(header: Int, label: Int, other: Boolean = false): SemanticsNodeInteraction {
+        scrollTo(string(header))
+        scrollTo(string(label))
+        val index = if (other) 1 else 0
+        return compose.onAllNodesWithText(string(label))[index]
+    }
+
+    // The rows behind a dialog carry the same texts as its options.
+    private fun option(text: String) = compose.onNode(hasText(text) and hasAnyAncestor(isDialog()))
 
     private fun fillRemap(from: String, to: String) {
         compose.onNodeWithText(string(R.string.add_remap)).performClick()
@@ -184,6 +245,73 @@ class SettingsScreenTest {
 
         waitFor("the scan") { forced.isNotEmpty() }
         assertEquals(listOf(true), forced.toList())
+    }
+
+    private val dac = UsbDacOptions(rates = listOf(44_100, 96_000), bits = listOf(16, 24))
+
+    @Test
+    fun usbPickersShowSavedValueAndAreDisabledWithoutDac() {
+        showState(SettingsState(usbDac = null, usbOutputRate = 96_000, usbOutputBits = 24))
+
+        row(R.string.usb_dac, R.string.output_rate).assertIsNotEnabled().assert(hasText("96 kHz"))
+        row(R.string.usb_dac, R.string.bit_depth).assertIsNotEnabled().assert(hasText("24-bit"))
+    }
+
+    @Test
+    fun usbPickersOfferDacValuesAndSave() {
+        showState(SettingsState(usbDac = dac, usbOutputRate = 44_100, usbOutputBits = 24))
+
+        row(R.string.usb_dac, R.string.output_rate).assertIsEnabled().performClick()
+        // The dialog title repeats the row label; the options are the rest.
+        option(string(R.string.auto)).assertExists()
+        option("44.1 kHz").assertExists()
+        option("96 kHz").performClick()
+        assertEquals(listOf("usbRate(96000)"), calls.toList())
+
+        row(R.string.usb_dac, R.string.bit_depth).performClick()
+        option("16-bit").assertExists()
+        option("24-bit").assertExists()
+        option(string(R.string.auto)).performClick()
+        assertEquals(listOf("usbRate(96000)", "usbBits(0)"), calls.toList())
+    }
+
+    @Test
+    fun unlistedSavedUsbValueShowsAuto() {
+        showState(SettingsState(usbDac = dac, usbOutputRate = 192_000, usbOutputBits = 32))
+
+        row(R.string.usb_dac, R.string.output_rate).assert(hasText(string(R.string.auto)))
+        row(R.string.usb_dac, R.string.bit_depth).assert(hasText(string(R.string.auto)))
+    }
+
+    @Test
+    fun otherRatePickerFollowsSwitch() {
+        val state = showState(SettingsState(engineResampleOther = false, otherOutputRate = 48_000))
+
+        row(R.string.other_outputs, R.string.output_rate, other = true).assertIsNotEnabled()
+        compose.onNodeWithText(string(R.string.resample_in_app)).performClick()
+        assertEquals(listOf("resampleOther(true)"), calls.toList())
+
+        state.value = state.value.copy(engineResampleOther = true)
+        compose.waitForIdle()
+        row(R.string.other_outputs, R.string.output_rate, other = true).assertIsEnabled().performClick()
+        listOf(string(R.string.auto), "44.1 kHz", "48 kHz", "88.2 kHz", "96 kHz", "176.4 kHz", "192 kHz").forEach {
+            option(it).assertExists()
+        }
+        // The last of seven rows is below the dialog's visible part.
+        option("192 kHz").performScrollTo().performClick()
+        assertEquals(listOf("resampleOther(true)", "otherRate(192000)"), calls.toList())
+    }
+
+    @Test
+    fun noBitDepthRowForOtherOutputs() {
+        showState(SettingsState(usbDac = dac))
+
+        scrollTo(string(R.string.resample_in_app))
+        val headerTop = compose.onNodeWithText(string(R.string.other_outputs)).fetchSemanticsNode().boundsInRoot.top
+        // Rows of the USB group may still be composed above the header; none may be below it.
+        compose.onAllNodesWithText(string(R.string.bit_depth)).fetchSemanticsNodes().forEach {
+            assertTrue(it.boundsInRoot.top < headerTop)
+        }
     }
 
     private companion object {

@@ -4,9 +4,11 @@ import androidx.annotation.StringRes
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.rly3h.mirelia.R
+import app.rly3h.mirelia.engine.UsbDacOptions
 import app.rly3h.mirelia.settings.CharsetHint
 import app.rly3h.mirelia.settings.RootRemap
 import app.rly3h.mirelia.settings.SettingsStore
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -19,6 +21,13 @@ data class SettingsState(
     val remaps: List<RootRemap> = emptyList(),
     val charsetHint: CharsetHint = CharsetHint.AUTO,
     val scanning: Boolean = false,
+    /** What the connected USB DAC lists; null when none is connected. */
+    val usbDac: UsbDacOptions? = null,
+    /** Saved values; 0 is Auto. They may differ from what the DAC lists. */
+    val usbOutputRate: Int = 0,
+    val usbOutputBits: Int = 0,
+    val engineResampleOther: Boolean = false,
+    val otherOutputRate: Int = 0,
 )
 
 /** Why a remap cannot be saved. The rules are those of [SettingsStore.setRemaps]. */
@@ -36,15 +45,23 @@ fun validateRemap(remap: RootRemap): RemapError? = when {
 /**
  * The settings the Settings screen edits. Changing the charset hint only stores it: the
  * activity re-reads the legacy rows when it sees the stored hint change. [scan] is called with
- * `force = true` by [rescan].
+ * `force = true` by [rescan]. [usbDacOptions] emits what the connected USB DAC lists.
  */
 class SettingsViewModel(
     private val settings: SettingsStore,
+    usbDacOptions: Flow<UsbDacOptions?>,
     private val scan: suspend (force: Boolean) -> Unit,
 ) : ViewModel() {
     private val scanning = MutableStateFlow(false)
 
-    val state: StateFlow<SettingsState> = combine(settings.remaps, settings.charsetHint, scanning, ::SettingsState)
+    val state: StateFlow<SettingsState> = combine(settings.remaps, settings.charsetHint, scanning) { remaps, hint, scanning ->
+        SettingsState(remaps = remaps, charsetHint = hint, scanning = scanning)
+    }
+        .combine(usbDacOptions) { state, usbDac -> state.copy(usbDac = usbDac) }
+        .combine(settings.usbOutputRate) { state, hz -> state.copy(usbOutputRate = hz) }
+        .combine(settings.usbOutputBits) { state, bits -> state.copy(usbOutputBits = bits) }
+        .combine(settings.engineResampleOther) { state, on -> state.copy(engineResampleOther = on) }
+        .combine(settings.otherOutputRate) { state, hz -> state.copy(otherOutputRate = hz) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), SettingsState())
 
     /** Appends [remap], or replaces the one at [index] when it is not null. An invalid remap is ignored. */
@@ -69,6 +86,22 @@ class SettingsViewModel(
 
     fun setCharsetHint(hint: CharsetHint) {
         viewModelScope.launch { settings.setCharsetHint(hint) }
+    }
+
+    fun setUsbOutputRate(hz: Int) {
+        viewModelScope.launch { settings.setUsbOutputRate(hz) }
+    }
+
+    fun setUsbOutputBits(bits: Int) {
+        viewModelScope.launch { settings.setUsbOutputBits(bits) }
+    }
+
+    fun setEngineResampleOther(on: Boolean) {
+        viewModelScope.launch { settings.setEngineResampleOther(on) }
+    }
+
+    fun setOtherOutputRate(hz: Int) {
+        viewModelScope.launch { settings.setOtherOutputRate(hz) }
     }
 
     fun rescan() {

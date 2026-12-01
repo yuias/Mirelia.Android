@@ -6,9 +6,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -17,6 +20,7 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -26,6 +30,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -39,9 +44,11 @@ import app.rly3h.mirelia.R
 import app.rly3h.mirelia.playlist.M3uResolver
 import app.rly3h.mirelia.settings.CharsetHint
 import app.rly3h.mirelia.settings.RootRemap
+import app.rly3h.mirelia.settings.SettingsStore
 import app.rly3h.mirelia.ui.components.DetailScaffold
 import app.rly3h.mirelia.ui.components.appGraph
 import app.rly3h.mirelia.ui.nav.Settings
+import app.rly3h.mirelia.ui.player.kHz
 
 class SettingsActions(
     val onBack: () -> Unit,
@@ -50,6 +57,10 @@ class SettingsActions(
     val onDeleteRemap: (index: Int) -> Unit,
     val onSetCharsetHint: (CharsetHint) -> Unit,
     val onRescan: () -> Unit,
+    val onSetUsbOutputRate: (Int) -> Unit,
+    val onSetUsbOutputBits: (Int) -> Unit,
+    val onSetEngineResampleOther: (Boolean) -> Unit,
+    val onSetOtherOutputRate: (Int) -> Unit,
 )
 
 /** Binds [SettingsScreen] to a ViewModel that lives as long as the Settings back stack entry. */
@@ -58,7 +69,7 @@ fun SettingsRoute(onBack: () -> Unit) {
     val graph = appGraph()
     val viewModel = viewModel<SettingsViewModel>(
         factory = viewModelFactory {
-            initializer { SettingsViewModel(graph.settingsStore, graph.libraryScanner::scan) }
+            initializer { SettingsViewModel(graph.settingsStore, graph.usbDacOptions(), graph.libraryScanner::scan) }
         },
     )
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -70,9 +81,16 @@ fun SettingsRoute(onBack: () -> Unit) {
             onDeleteRemap = viewModel::deleteRemap,
             onSetCharsetHint = viewModel::setCharsetHint,
             onRescan = viewModel::rescan,
+            onSetUsbOutputRate = viewModel::setUsbOutputRate,
+            onSetUsbOutputBits = viewModel::setUsbOutputBits,
+            onSetEngineResampleOther = viewModel::setEngineResampleOther,
+            onSetOtherOutputRate = viewModel::setOtherOutputRate,
         ),
     )
 }
+
+/** The output setting whose picker dialog is open. */
+private enum class OutputPicker { USB_RATE, USB_BITS, OTHER_RATE }
 
 // The index of the remap being edited; this stands for a new one.
 private const val NEW_REMAP = -1
@@ -82,6 +100,12 @@ fun SettingsScreen(state: SettingsState, actions: SettingsActions) {
     // Null while no dialog is open.
     var editing by rememberSaveable { mutableStateOf<Int?>(null) }
     var pickingHint by rememberSaveable { mutableStateOf(false) }
+    var pickingOutput by rememberSaveable { mutableStateOf<OutputPicker?>(null) }
+    // Without a DAC the saved value is shown but cannot be changed. With one, a saved value it does not
+    // list plays as Auto, so that is what is shown; the value stays stored.
+    val usbDac = state.usbDac
+    val usbRate = if (usbDac == null || state.usbOutputRate in usbDac.rates) state.usbOutputRate else AUTO
+    val usbBits = if (usbDac == null || state.usbOutputBits in usbDac.bits) state.usbOutputBits else AUTO
     DetailScaffold(Settings, actions.onBack) { padding ->
         LazyColumn(Modifier.padding(padding)) {
             item {
@@ -127,6 +151,34 @@ fun SettingsScreen(state: SettingsState, actions: SettingsActions) {
                     modifier = Modifier.clickable(enabled = !state.scanning, onClick = actions.onRescan),
                 )
             }
+            item { GroupHeader(R.string.usb_dac) }
+            item {
+                PickerRow(R.string.output_rate, rateText(usbRate), enabled = usbDac != null) {
+                    pickingOutput = OutputPicker.USB_RATE
+                }
+            }
+            item {
+                PickerRow(R.string.bit_depth, bitsText(usbBits), enabled = usbDac != null) {
+                    pickingOutput = OutputPicker.USB_BITS
+                }
+            }
+            item { GroupHeader(R.string.other_outputs) }
+            item {
+                ListItem(
+                    headlineContent = { Text(stringResource(R.string.resample_in_app)) },
+                    trailingContent = { Switch(checked = state.engineResampleOther, onCheckedChange = null) },
+                    modifier = Modifier.toggleable(
+                        value = state.engineResampleOther,
+                        role = Role.Switch,
+                        onValueChange = actions.onSetEngineResampleOther,
+                    ),
+                )
+            }
+            item {
+                PickerRow(R.string.output_rate, rateText(state.otherOutputRate), enabled = state.engineResampleOther) {
+                    pickingOutput = OutputPicker.OTHER_RATE
+                }
+            }
         }
     }
     editing?.let { index ->
@@ -142,8 +194,11 @@ fun SettingsScreen(state: SettingsState, actions: SettingsActions) {
         )
     }
     if (pickingHint) {
-        HintDialog(
+        ChoiceDialog(
+            title = R.string.tag_encoding,
+            options = CharsetHint.entries,
             selected = state.charsetHint,
+            label = { stringResource(it.label) },
             onSelect = {
                 pickingHint = false
                 if (it != state.charsetHint) actions.onSetCharsetHint(it)
@@ -151,7 +206,78 @@ fun SettingsScreen(state: SettingsState, actions: SettingsActions) {
             onDismiss = { pickingHint = false },
         )
     }
+    when (pickingOutput) {
+        OutputPicker.USB_RATE -> if (usbDac != null) {
+            ChoiceDialog(
+                title = R.string.output_rate,
+                options = listOf(AUTO) + usbDac.rates,
+                selected = usbRate,
+                label = { rateText(it) },
+                onSelect = {
+                    pickingOutput = null
+                    actions.onSetUsbOutputRate(it)
+                },
+                onDismiss = { pickingOutput = null },
+            )
+        }
+        OutputPicker.USB_BITS -> if (usbDac != null) {
+            ChoiceDialog(
+                title = R.string.bit_depth,
+                options = listOf(AUTO) + usbDac.bits,
+                selected = usbBits,
+                label = { bitsText(it) },
+                onSelect = {
+                    pickingOutput = null
+                    actions.onSetUsbOutputBits(it)
+                },
+                onDismiss = { pickingOutput = null },
+            )
+        }
+        OutputPicker.OTHER_RATE -> ChoiceDialog(
+            title = R.string.output_rate,
+            options = listOf(AUTO) + SettingsStore.OTHER_OUTPUT_RATES,
+            selected = state.otherOutputRate,
+            label = { rateText(it) },
+            onSelect = {
+                pickingOutput = null
+                actions.onSetOtherOutputRate(it)
+            },
+            onDismiss = { pickingOutput = null },
+        )
+        null -> Unit
+    }
 }
+
+// The stored value for Auto, in rates and bit depths alike.
+private const val AUTO = 0
+
+@Composable
+private fun rateText(hz: Int) = if (hz == AUTO) stringResource(R.string.auto) else stringResource(R.string.rate_khz, kHz(hz))
+
+@Composable
+private fun bitsText(bits: Int) = if (bits == AUTO) stringResource(R.string.auto) else stringResource(R.string.bits_value, bits)
+
+@Composable
+private fun GroupHeader(@StringRes title: Int) {
+    Text(
+        stringResource(title),
+        style = MaterialTheme.typography.titleSmall,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 4.dp),
+    )
+}
+
+/** A row showing [value] under [label] that opens a picker; dimmed and inert when not [enabled]. */
+@Composable
+private fun PickerRow(@StringRes label: Int, value: String, enabled: Boolean, onClick: () -> Unit) {
+    ListItem(
+        headlineContent = { Text(stringResource(label)) },
+        supportingContent = { Text(value) },
+        modifier = Modifier.alpha(if (enabled) 1f else DISABLED_ALPHA).clickable(enabled = enabled, onClick = onClick),
+    )
+}
+
+private const val DISABLED_ALPHA = 0.38f
 
 @get:StringRes
 private val CharsetHint.label: Int
@@ -231,18 +357,27 @@ private fun remapPreview(remap: RootRemap): Pair<String, String>? {
     return M3uResolver.remap(sample, listOf(remap))?.let { sample to it }
 }
 
+/** A single-choice dialog: picking an option reports it, and Close leaves the choice as it was. */
 @Composable
-private fun HintDialog(selected: CharsetHint, onSelect: (CharsetHint) -> Unit, onDismiss: () -> Unit) {
+private fun <T> ChoiceDialog(
+    @StringRes title: Int,
+    options: List<T>,
+    selected: T,
+    label: @Composable (T) -> String,
+    onSelect: (T) -> Unit,
+    onDismiss: () -> Unit,
+) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.tag_encoding)) },
+        title = { Text(stringResource(title)) },
         text = {
-            Column {
-                CharsetHint.entries.forEach { hint ->
+            // The longest list is seven rows, which does not fit a landscape screen.
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                options.forEach { option ->
                     ListItem(
-                        headlineContent = { Text(stringResource(hint.label)) },
-                        leadingContent = { RadioButton(selected = hint == selected, onClick = null) },
-                        modifier = Modifier.selectable(hint == selected, role = Role.RadioButton) { onSelect(hint) },
+                        headlineContent = { Text(label(option)) },
+                        leadingContent = { RadioButton(selected = option == selected, onClick = null) },
+                        modifier = Modifier.selectable(option == selected, role = Role.RadioButton) { onSelect(option) },
                     )
                 }
             }
