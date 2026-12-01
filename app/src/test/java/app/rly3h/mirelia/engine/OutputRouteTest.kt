@@ -149,6 +149,72 @@ class OutputRouteTest {
     }
 
     @Test
+    fun usbPlanUsesSavedRateAndBits() {
+        val e48 = entry(48_000, PcmFormat.I24_PACKED, bitPerfect = true)
+        val e96i16 = entry(96_000, PcmFormat.I16, bitPerfect = true)
+        val e96i24 = entry(96_000, PcmFormat.I24_PACKED, bitPerfect = true)
+        val source = FakeSource(entries = listOf(e48, e96i16, e96i24))
+        var reads = 0
+        var prefs = OutputPrefs(usbRate = 96_000, usbBits = 16)
+        val controller = OutputRouteController(source, FakeFormats(track())) {
+            reads++
+            prefs
+        }
+
+        assertEquals(
+            OutputPlan(PcmFormat.I16, 7, e96i16, engineResample = true, fixedRate = 96_000),
+            controller.planFor("/music/a.flac"),
+        )
+        assertEquals(1, reads)
+
+        prefs = OutputPrefs()
+        assertEquals(
+            OutputPlan(PcmFormat.I24_PACKED, 7, e48, engineResample = true, fixedRate = 48_000),
+            controller.planFor("/music/a.flac"),
+        )
+        assertEquals(2, reads)
+    }
+
+    @Test
+    fun fitsUsesSavedUsbPrefs() {
+        val e48 = entry(48_000, PcmFormat.I24_PACKED, bitPerfect = true)
+        val e96 = entry(96_000, PcmFormat.I24_PACKED, bitPerfect = true)
+        val source = FakeSource(entries = listOf(e48, e96))
+        val applied = OutputPlan(PcmFormat.I24_PACKED, 7, e48, engineResample = true, fixedRate = 48_000)
+        val formats = FakeFormats(track(rate = 32_000))
+
+        assertTrue(OutputRouteController(source, formats).fits(applied, "p"))
+        assertFalse(OutputRouteController(source, formats) { OutputPrefs(usbRate = 96_000) }.fits(applied, "p"))
+    }
+
+    @Test
+    fun defaultPlanFollowsOtherSwitchAndRate() {
+        val everyUsbPref = OutputPrefs(usbRate = 96_000, usbBits = 24)
+        fun plan(prefs: OutputPrefs) =
+            OutputRouteController(FakeSource(usb = null), FakeFormats(track()), { prefs }).planFor("p")
+
+        assertEquals(OutputPlan.DEFAULT, plan(everyUsbPref.copy(resampleOther = false, otherRate = 96_000)))
+        assertEquals(
+            OutputPlan.DEFAULT.copy(engineResample = true),
+            plan(everyUsbPref.copy(resampleOther = true, otherRate = 0)),
+        )
+        assertEquals(
+            OutputPlan.DEFAULT.copy(engineResample = true, fixedRate = 96_000),
+            plan(everyUsbPref.copy(resampleOther = true, otherRate = 96_000)),
+        )
+    }
+
+    @Test
+    fun passthroughIgnoresPrefs() {
+        val match = entry(44_100, PcmFormat.I24_PACKED, bitPerfect = true)
+        val other = entry(96_000, PcmFormat.I16, bitPerfect = true)
+        val prefs = OutputPrefs(usbRate = 96_000, usbBits = 16, resampleOther = true, otherRate = 192_000)
+        val controller = OutputRouteController(FakeSource(entries = listOf(match, other)), FakeFormats(track())) { prefs }
+
+        assertEquals(OutputPlan(PcmFormat.I24_PACKED, 7, match), controller.planFor("/music/a.flac"))
+    }
+
+    @Test
     fun shallowerSameRateTrackFits() {
         val i24 = entry(44_100, PcmFormat.I24_PACKED, bitPerfect = true)
         val i16 = entry(44_100, PcmFormat.I16, bitPerfect = true)

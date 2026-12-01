@@ -48,22 +48,44 @@ internal fun TagResult.toTrackFormat(): TrackFormat? {
 /**
  * Plans the output for USB devices: a bit-perfect or native-rate mixer entry when the track
  * matches one, an engine-resampling plan into a listed entry when it does not, FLOAT when no
- * entry can take it. Every call comes from the engine thread, which owns [remembered].
+ * entry can take it. On other routes it plans an engine-resampling [OutputPlan.DEFAULT] when the
+ * output settings ask for it. Every call comes from the engine thread, which owns [remembered].
+ *
+ * [prefs] is read once per [planFor] and [fits] call, so the rate and bit depth of one decision
+ * come from the same snapshot; it may be called from the engine thread while another thread
+ * updates the settings.
  */
 class OutputRouteController(
     private val source: AudioRouteSource,
     private val formats: TrackFormatSource,
+    private val prefs: () -> OutputPrefs = { OutputPrefs() },
 ) : OutputRouting {
     /** The device this controller set preferred mixer attributes on, until it clears them. */
     private var remembered: Int? = null
 
     override fun planFor(path: String): OutputPlan {
-        val usb = source.usbMediaDeviceId() ?: return OutputPlan.DEFAULT
-        return OutputSelection.plan(usb, source.mixerEntries(usb), formats.formatOf(path))
+        val p = prefs()
+        val usb = source.usbMediaDeviceId()
+        if (usb == null) {
+            return if (p.resampleOther) {
+                OutputPlan.DEFAULT.copy(engineResample = true, fixedRate = p.otherRate)
+            } else {
+                OutputPlan.DEFAULT
+            }
+        }
+        return OutputSelection.plan(usb, source.mixerEntries(usb), formats.formatOf(path), p.usbRate, p.usbBits)
     }
 
-    override fun fits(applied: OutputPlan, path: String): Boolean =
-        OutputSelection.fits(applied, source.mixerEntries(applied.deviceId), formats.formatOf(path))
+    override fun fits(applied: OutputPlan, path: String): Boolean {
+        val p = prefs()
+        return OutputSelection.fits(
+            applied,
+            source.mixerEntries(applied.deviceId),
+            formats.formatOf(path),
+            p.usbRate,
+            p.usbBits,
+        )
+    }
 
     override fun apply(plan: OutputPlan): Boolean {
         val mixer = plan.mixer

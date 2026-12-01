@@ -19,10 +19,12 @@ import app.rly3h.mirelia.engine.AndroidAudioRouteSource
 import app.rly3h.mirelia.engine.AudioEngine
 import app.rly3h.mirelia.engine.HandlerThreadScheduler
 import app.rly3h.mirelia.engine.NativeEngineApi
+import app.rly3h.mirelia.engine.OutputPrefs
 import app.rly3h.mirelia.engine.OutputRouteController
 import app.rly3h.mirelia.engine.OutputStatus
 import app.rly3h.mirelia.engine.TrackFormatSource
 import com.google.common.util.concurrent.ListenableFuture
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -30,6 +32,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.guava.future
 import kotlinx.coroutines.launch
 
@@ -54,6 +57,10 @@ class PlaybackService : MediaSessionService() {
     private var becomingNoisy: BecomingNoisyHandler? = null
     private var routeSource: AndroidAudioRouteSource? = null
 
+    // One snapshot of the output settings: the engine thread reads it for every plan, the
+    // collector in onCreate replaces it, so rate and bits always come from the same write.
+    private val outputPrefs = AtomicReference(OutputPrefs())
+
     // Snapshots wait here for a single consumer (started in onCreate), so writes happen in order
     // and a slow one cannot land after a newer one. Closed in onDestroy, which ends the consumer.
     private val queueSaves = Channel<QueueSnapshot>(Channel.CONFLATED)
@@ -69,6 +76,16 @@ class PlaybackService : MediaSessionService() {
         val graph = (application as MireliaApplication).graph
         val outputStatus = graph.outputStatus
         val notificationArtwork = NotificationArtwork(graph.artworkSource)
+        val settings = graph.settingsStore
+        scope.launch {
+            combine(
+                settings.usbOutputRate,
+                settings.usbOutputBits,
+                settings.engineResampleOther,
+                settings.otherOutputRate,
+                ::OutputPrefs,
+            ).collect { outputPrefs.set(it) }
+        }
         val routes = AndroidAudioRouteSource(getSystemService(AudioManager::class.java))
         routeSource = routes
         val player = EnginePlayer(
@@ -90,7 +107,7 @@ class PlaybackService : MediaSessionService() {
                     SystemClock::elapsedRealtime,
                     mainExecutor,
                     observed,
-                    OutputRouteController(routes, TrackFormatSource.Native),
+                    OutputRouteController(routes, TrackFormatSource.Native) { outputPrefs.get() },
                 ).also { engine = it }
             },
             clock = SystemClock::elapsedRealtime,

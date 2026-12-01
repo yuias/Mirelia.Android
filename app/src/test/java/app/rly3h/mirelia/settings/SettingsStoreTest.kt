@@ -2,6 +2,7 @@ package app.rly3h.mirelia.settings
 
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import java.util.Locale
 import kotlinx.coroutines.flow.first
@@ -129,5 +130,57 @@ class SettingsStoreTest {
 
         store.setSavedQueueState(null)
         assertNull(store.savedQueueState())
+    }
+
+    @Test
+    fun outputSettingsDefaults() = runTest {
+        val store = store()
+        assertEquals(0, store.usbOutputRate.first())
+        assertEquals(0, store.usbOutputBits.first())
+        assertEquals(false, store.engineResampleOther.first())
+        assertEquals(0, store.otherOutputRate.first())
+    }
+
+    @Test
+    fun outputSettingsRoundTripIndependently() = runTest {
+        val store = store()
+        suspend fun snapshot() = listOf(
+            store.usbOutputRate.first(),
+            store.usbOutputBits.first(),
+            store.engineResampleOther.first(),
+            store.otherOutputRate.first(),
+        )
+
+        store.setUsbOutputRate(96_000)
+        assertEquals(listOf(96_000, 0, false, 0), snapshot())
+        store.setUsbOutputBits(24)
+        assertEquals(listOf(96_000, 24, false, 0), snapshot())
+        store.setEngineResampleOther(true)
+        assertEquals(listOf(96_000, 24, true, 0), snapshot())
+        store.setOtherOutputRate(48_000)
+        assertEquals(listOf(96_000, 24, true, 48_000), snapshot())
+
+        store.setUsbOutputRate(0)
+        store.setOtherOutputRate(0)
+        assertEquals(listOf(0, 24, true, 0), snapshot())
+    }
+
+    @Test
+    fun invalidStoredOutputValuesReadAsAuto() = runTest {
+        val dataStore = dataStore()
+        val store = SettingsStore(dataStore)
+        dataStore.edit {
+            it[intPreferencesKey("other_output_rate")] = 12_345
+            it[intPreferencesKey("usb_output_bits")] = 20
+            it[intPreferencesKey("usb_output_rate")] = -1
+        }
+        assertEquals(0, store.otherOutputRate.first())
+        assertEquals(0, store.usbOutputBits.first())
+        assertEquals(0, store.usbOutputRate.first())
+
+        assertThrows(IllegalArgumentException::class.java) { runBlocking { store.setOtherOutputRate(12_345) } }
+        assertThrows(IllegalArgumentException::class.java) { runBlocking { store.setUsbOutputBits(20) } }
+        assertThrows(IllegalArgumentException::class.java) { runBlocking { store.setUsbOutputRate(7_999) } }
+        assertThrows(IllegalArgumentException::class.java) { runBlocking { store.setUsbOutputRate(768_001) } }
     }
 }
