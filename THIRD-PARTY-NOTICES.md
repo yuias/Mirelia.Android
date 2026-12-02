@@ -1,15 +1,16 @@
 # Third-party notices
 
-The C and C++ code listed here is vendored under `native/third_party/` and
-compiled into `libmirelia_android.so`. Licenses of Rust crates are not listed
-yet.
+The C and C++ code listed here is included as Git submodules under
+`native/third_party/` and compiled into `libmirelia_android.so`. Licenses of
+Rust crates are not listed yet.
 
 ## r8brain-free-src 7.7
 
 - Author: Aleksey Vaneev
 - License: MIT
 - Source: https://github.com/avaneev/r8brain-free-src
-- License text: [native/third_party/r8brain-free-src/LICENSE](native/third_party/r8brain-free-src/LICENSE)
+- License text: [LICENSE](https://github.com/avaneev/r8brain-free-src/blob/9ca64dacf35ef633d7648cfaa8e82fd0ca8e41d6/LICENSE)
+  (`native/third_party/r8brain-free-src/LICENSE` in a checkout)
 
 ## Ooura FFT
 

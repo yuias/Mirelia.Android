@@ -35,7 +35,8 @@ Compose.
 
 ### Build and install
 
-Run these from the repository root.
+Run these from the repository root. r8brain-free-src is a Git submodule, so clone with `--recurse-submodules` or run
+`git submodule update --init` once.
 
 ```sh
 ./gradlew assembleDebug

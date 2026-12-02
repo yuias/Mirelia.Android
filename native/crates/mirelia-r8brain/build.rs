@@ -5,6 +5,11 @@ fn main() {
     let r8brain_dir = format!("{manifest_dir}/../../third_party/r8brain-free-src");
     let shim = "cpp/r8b_shim.cpp";
 
+    // r8brain is a Git submodule; without it the C++ compiler only reports a missing header.
+    if !std::path::Path::new(&r8brain_dir).join("CDSPResampler.h").exists() {
+        panic!("{r8brain_dir} is empty: run `git submodule update --init`");
+    }
+
     let mut build = cc::Build::new();
     build
         .cpp(true)
