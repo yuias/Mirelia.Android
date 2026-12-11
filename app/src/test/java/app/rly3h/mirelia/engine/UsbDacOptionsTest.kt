@@ -80,4 +80,33 @@ class UsbDacOptionsTest {
         assertEquals(listOf<UsbDacOptions?>(null), emitted)
         job.cancel()
     }
+
+    @Test
+    fun otherAutoRateFollowsTheProbeAndTheRoute() = runTest {
+        val source = FakeSource()
+        var probed: ProbedOutput? = ProbedOutput(48_000, 48_000)
+        val probes = mutableListOf<Int>()
+        val emitted = mutableListOf<Int>()
+        val job = launch(UnconfinedTestDispatcher(testScheduler)) {
+            otherAutoRateFlow(source, { probes += it; probed }, UnconfinedTestDispatcher(testScheduler)).toList(emitted)
+        }
+
+        // The hardware rate wins; the stream rate is used when the hardware rate is unusable.
+        probed = ProbedOutput(48_000, 96_000)
+        source.listener!!.invoke()
+        probed = ProbedOutput(44_100, 0)
+        source.listener!!.invoke()
+        probed = null
+        source.listener!!.invoke()
+        // A routed USB DAC has its own settings, so Auto of the other outputs is not shown.
+        probed = ProbedOutput(48_000, 48_000)
+        source.device = 7
+        source.listener!!.invoke()
+
+        assertEquals(listOf(48_000, 96_000, 44_100, 0, 0), emitted)
+        assertEquals(listOf(0, 0, 0, 0), probes)
+        job.cancel()
+        job.join()
+        assertNull(source.listener)
+    }
 }

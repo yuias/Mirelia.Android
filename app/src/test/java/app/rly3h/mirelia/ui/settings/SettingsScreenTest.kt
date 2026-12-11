@@ -279,6 +279,22 @@ class SettingsScreenTest {
     }
 
     @Test
+    fun otherAutoShowsTheResolvedRate() {
+        val state = showOther(SettingsState(engineResampleOther = true, otherAutoRate = 48_000))
+
+        row(R.string.output_rate).assert(hasText("Auto (48 kHz)")).performClick()
+        option("Auto (48 kHz)").performClick()
+        assertEquals(listOf("otherRate(0)"), calls.toList())
+
+        state.value = state.value.copy(otherAutoRate = 0)
+        compose.waitForIdle()
+        row(R.string.output_rate).assert(hasText(string(R.string.auto)))
+        state.value = state.value.copy(otherOutputRate = 96_000, otherAutoRate = 48_000)
+        compose.waitForIdle()
+        row(R.string.output_rate).assert(hasText("96 kHz"))
+    }
+
+    @Test
     fun otherRatePickerFollowsSwitch() {
         val state = showOther(SettingsState(engineResampleOther = false, otherOutputRate = 48_000))
 

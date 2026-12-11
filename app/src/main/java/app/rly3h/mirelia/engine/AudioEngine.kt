@@ -489,7 +489,7 @@ class AudioEngine(
         val rate = when {
             !target.engineResample || followSource -> 0
             target.fixedRate > 0 -> target.fixedRate
-            else -> rateFrom(api.probeOutput(target.deviceId))
+            else -> autoOutputRate(api.probeOutput(target.deviceId))
         }
         val output = api.setOutput(target.format.aaudio, target.deviceId)
         if (output != 0) return output
@@ -506,18 +506,6 @@ class AudioEngine(
         applied = target
         appliedRate = rate
         return 0
-    }
-
-    /**
-     * The hardware rate of the route a probe reached, as the rate to open at: the stream rate
-     * when the hardware rate is unusable, 0 (follow the source) when the probe failed or both
-     * are out of the range `setOutputRate` accepts.
-     */
-    private fun rateFrom(probed: ProbedOutput?): Int = when {
-        probed == null -> 0
-        probed.hwSampleRate in OUTPUT_RATE_RANGE -> probed.hwSampleRate
-        probed.sampleRate in OUTPUT_RATE_RANGE -> probed.sampleRate
-        else -> 0
     }
 
     /**
@@ -632,7 +620,7 @@ class AudioEngine(
         if (session == Session.ACTIVE && item != null && open != null) {
             if (routing.planFor(item.path).deviceId != open.deviceId) return recoverDevice(item)
             if (open.engineResample && open.fixedRate == 0 && appliedRate > 0) {
-                val rate = rateFrom(api.probeOutput(open.deviceId))
+                val rate = autoOutputRate(api.probeOutput(open.deviceId))
                 if (rate > 0 && rate != appliedRate) return recoverDevice(item)
             }
         }
@@ -810,9 +798,6 @@ class AudioEngine(
 
         /** `MIRELIA_ERR_PLUGIN`: the resampler plugin failed and the engine switched converter. */
         const val ERR_PLUGIN = -11
-
-        /** The rates `EngineApi.setOutputRate` accepts. */
-        val OUTPUT_RATE_RANGE = 8_000..768_000
 
         /** Mirrors `EngineConfig.decode_ahead_ms` of the native crate. */
         const val DECODE_AHEAD_MS = 2_000L

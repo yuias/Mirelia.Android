@@ -47,6 +47,21 @@ data class OutputInfo(
 /** Raw AAudio values of a probe stream; either may be out of the range `setOutputRate` accepts. */
 data class ProbedOutput(val sampleRate: Int, val hwSampleRate: Int)
 
+/** The rates `EngineApi.setOutputRate` accepts. */
+val OUTPUT_RATE_RANGE = 8_000..768_000
+
+/**
+ * The rate an Auto engine-resample plan opens at on the route a probe reached: the hardware
+ * rate, the stream rate when the hardware rate is unusable, 0 (follow the source) when the
+ * probe failed or both are out of [OUTPUT_RATE_RANGE].
+ */
+fun autoOutputRate(probed: ProbedOutput?): Int = when {
+    probed == null -> 0
+    probed.hwSampleRate in OUTPUT_RATE_RANGE -> probed.hwSampleRate
+    probed.sampleRate in OUTPUT_RATE_RANGE -> probed.sampleRate
+    else -> 0
+}
+
 /** The ordinal equals the upstream `State::as_u8`. */
 enum class EngineState { IDLE, PLAYING, PAUSED, STALLED }
 

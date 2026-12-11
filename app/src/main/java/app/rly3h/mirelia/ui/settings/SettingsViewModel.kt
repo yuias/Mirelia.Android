@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -28,6 +29,8 @@ data class SettingsState(
     val usbOutputBits: Int = 0,
     val engineResampleOther: Boolean = false,
     val otherOutputRate: Int = 0,
+    /** The rate Auto resolves to for the other outputs; 0 when unknown or a USB DAC is routed. */
+    val otherAutoRate: Int = 0,
     /** False until the stores are read, so a page does not show the defaults first. */
     val loaded: Boolean = true,
 )
@@ -47,12 +50,14 @@ fun validateRemap(remap: RootRemap): RemapError? = when {
 /**
  * The settings the Settings screen edits. Changing the charset hint only stores it: the
  * activity re-reads the legacy rows when it sees the stored hint change. [scan] is called with
- * `force = true` by [rescan]. [usbDacOptions] emits what the connected USB DAC lists.
+ * `force = true` by [rescan]. [usbDacOptions] emits what the connected USB DAC lists,
+ * [otherAutoRate] the rate Auto resolves to for the other outputs.
  */
 class SettingsViewModel(
     private val settings: SettingsStore,
     usbDacOptions: Flow<UsbDacOptions?>,
     private val scan: suspend (force: Boolean) -> Unit,
+    otherAutoRate: Flow<Int> = flowOf(0),
 ) : ViewModel() {
     private val scanning = MutableStateFlow(false)
 
@@ -64,6 +69,7 @@ class SettingsViewModel(
         .combine(settings.usbOutputBits) { state, bits -> state.copy(usbOutputBits = bits) }
         .combine(settings.engineResampleOther) { state, on -> state.copy(engineResampleOther = on) }
         .combine(settings.otherOutputRate) { state, hz -> state.copy(otherOutputRate = hz) }
+        .combine(otherAutoRate) { state, hz -> state.copy(otherAutoRate = hz) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), SettingsState(loaded = false))
 
     /** Appends [remap], or replaces the one at [index] when it is not null. An invalid remap is ignored. */

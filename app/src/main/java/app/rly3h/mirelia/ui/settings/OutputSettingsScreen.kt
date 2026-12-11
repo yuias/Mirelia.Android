@@ -112,7 +112,7 @@ fun OtherOutputSettingsScreen(state: SettingsState, actions: SettingsActions) {
                     )
                 }
                 item {
-                    PickerRow(R.string.output_rate, rateText(state.otherOutputRate), enabled = state.engineResampleOther) {
+                    PickerRow(R.string.output_rate, otherRateText(state.otherOutputRate, state.otherAutoRate), enabled = state.engineResampleOther) {
                         picking = true
                     }
                 }
@@ -124,7 +124,7 @@ fun OtherOutputSettingsScreen(state: SettingsState, actions: SettingsActions) {
             title = R.string.output_rate,
             options = listOf(AUTO) + SettingsStore.OTHER_OUTPUT_RATES,
             selected = state.otherOutputRate,
-            label = { rateText(it) },
+            label = { otherRateText(it, state.otherAutoRate) },
             onSelect = {
                 picking = false
                 actions.onSetOtherOutputRate(it)

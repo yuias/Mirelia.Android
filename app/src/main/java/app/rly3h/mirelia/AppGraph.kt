@@ -8,6 +8,9 @@ import androidx.room.Room
 import app.rly3h.mirelia.engine.AndroidAudioRouteSource
 import app.rly3h.mirelia.engine.OutputStatus
 import app.rly3h.mirelia.engine.UsbDacOptions
+import app.rly3h.mirelia.engine.NativeEngine
+import app.rly3h.mirelia.engine.ProbedOutput
+import app.rly3h.mirelia.engine.otherAutoRateFlow
 import app.rly3h.mirelia.engine.usbDacOptionsFlow
 import app.rly3h.mirelia.library.ArtworkSource
 import app.rly3h.mirelia.library.LibraryRepository
@@ -38,6 +41,17 @@ class AppGraph(private val context: Context) {
      */
     fun usbDacOptions(): Flow<UsbDacOptions?> =
         usbDacOptionsFlow(AndroidAudioRouteSource(context.getSystemService(AudioManager::class.java)), Dispatchers.IO)
+
+    /** The rate Auto resolves to for the other outputs; its own route source, like [usbDacOptions]. */
+    fun otherAutoRate(): Flow<Int> = otherAutoRateFlow(
+        AndroidAudioRouteSource(context.getSystemService(AudioManager::class.java)),
+        { deviceId ->
+            // Its own array: the engine thread may probe at the same time.
+            val out = IntArray(2)
+            if (NativeEngine.probeOutput(deviceId, out) == 0) ProbedOutput(out[0], out[1]) else null
+        },
+        Dispatchers.IO,
+    )
 
     val settingsStore: SettingsStore by lazy {
         SettingsStore(

@@ -81,6 +81,7 @@
     <string name="resample_in_app">Resample in app</string>
     <string name="auto">Auto</string>
     <string name="rate_khz">%1$s kHz</string>
+    <string name="auto_rate">Auto (%1$s kHz)</string>
     <string name="bits_value">%1$d-bit</string>
     <string name="summary_pair">%1$s · %2$s</string>
     <string name="off">Off</string>

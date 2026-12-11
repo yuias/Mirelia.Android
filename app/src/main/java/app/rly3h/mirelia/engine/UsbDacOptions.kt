@@ -30,18 +30,36 @@ fun usbDacOptionsOf(entries: List<MixerEntry>): UsbDacOptions? {
 
 /**
  * Emits now and after each device change: null when no USB media device is routed or it lists
- * no integer entry. Registers [source]'s route listener while collected and removes it on
- * cancel; the queries run on [dispatcher], because they are binder calls.
- *
- * The device callback can fire before the media route reaches a newly connected DAC, so the
- * result may stay null until the next device change or until the flow is collected again.
+ * no integer entry. The device callback can fire before the media route reaches a newly
+ * connected DAC, so the result may stay null until the next device change or until the flow is
+ * collected again.
  */
 fun usbDacOptionsFlow(source: AudioRouteSource, dispatcher: CoroutineDispatcher): Flow<UsbDacOptions?> =
+    routeFlow(source, dispatcher) { source.usbMediaDeviceId()?.let { usbDacOptionsOf(source.mixerEntries(it)) } }
+
+/**
+ * The rate "Output rate: Auto" of the other outputs resolves to, as the engine computes it from
+ * [probe] of the OS route (device 0); 0 while a USB DAC is routed (those settings do not apply
+ * there) or when the probe gives no usable rate. Emits now and after each device change. A
+ * change that adds or removes no device, such as a new Bluetooth codec setting, is seen only
+ * when the flow is collected again.
+ */
+fun otherAutoRateFlow(
+    source: AudioRouteSource,
+    probe: (deviceId: Int) -> ProbedOutput?,
+    dispatcher: CoroutineDispatcher,
+): Flow<Int> = routeFlow(source, dispatcher) { if (source.usbMediaDeviceId() != null) 0 else autoOutputRate(probe(0)) }
+
+/**
+ * [read] now and after each device change. Registers [source]'s route listener while collected
+ * and removes it on cancel; [read] runs on [dispatcher], because it makes binder calls.
+ */
+private fun <T> routeFlow(source: AudioRouteSource, dispatcher: CoroutineDispatcher, read: () -> T): Flow<T> =
     callbackFlow {
         source.setRouteListener { trySend(Unit) }
         trySend(Unit)
         awaitClose { source.setRouteListener(null) }
     }
         .conflate()
-        .map { source.usbMediaDeviceId()?.let { usbDacOptionsOf(source.mixerEntries(it)) } }
+        .map { read() }
         .flowOn(dispatcher)

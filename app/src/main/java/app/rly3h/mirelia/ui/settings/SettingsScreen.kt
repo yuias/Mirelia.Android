@@ -88,7 +88,7 @@ internal fun settingsViewModel(): SettingsViewModel {
     val graph = appGraph()
     return viewModel<SettingsViewModel>(
         factory = viewModelFactory {
-            initializer { SettingsViewModel(graph.settingsStore, graph.usbDacOptions(), graph.libraryScanner::scan) }
+            initializer { SettingsViewModel(graph.settingsStore, graph.usbDacOptions(), graph.libraryScanner::scan, graph.otherAutoRate()) }
         },
     )
 }
@@ -157,7 +157,7 @@ fun SettingsScreen(state: SettingsState, actions: SettingsActions, version: Stri
                 }
                 item {
                     val summary = if (state.engineResampleOther) {
-                        stringResource(R.string.summary_pair, stringResource(R.string.on), rateText(state.otherOutputRate))
+                        stringResource(R.string.summary_pair, stringResource(R.string.on), otherRateText(state.otherOutputRate, state.otherAutoRate))
                     } else {
                         stringResource(R.string.off)
                     }
@@ -238,6 +238,11 @@ internal fun PageTitle(@StringRes title: Int) {
 
 @Composable
 internal fun rateText(hz: Int) = if (hz == AUTO) stringResource(R.string.auto) else stringResource(R.string.rate_khz, kHz(hz))
+
+/** [rateText], with Auto showing the rate it resolves to ([autoRate]) when that is known. */
+@Composable
+internal fun otherRateText(hz: Int, autoRate: Int) =
+    if (hz == AUTO && autoRate > 0) stringResource(R.string.auto_rate, kHz(autoRate)) else rateText(hz)
 
 @Composable
 internal fun bitsText(bits: Int) = if (bits == AUTO) stringResource(R.string.auto) else stringResource(R.string.bits_value, bits)
