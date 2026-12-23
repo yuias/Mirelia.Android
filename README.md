@@ -25,14 +25,8 @@ Compose.
 
 ## Installing a release
 
-The APK on the [Releases](https://github.com/yuias/Mirelia.Android/releases) page is unsigned, and Android refuses to
-install it as it is. Sign it with your own key first; [Release build](#release-build) shows how to create one.
-`apksigner` is in the `build-tools` directory of the Android SDK.
-
-```sh
-apksigner sign --ks release.jks --out mirelia.apk Mirelia-<version>-<commit>.apk
-adb install -r mirelia.apk
-```
+Download the APK from the [Releases](https://github.com/yuias/Mirelia.Android/releases) page and open it on the device,
+or install it with `adb install -r`.
 
 ## Building
 
@@ -90,8 +84,11 @@ application id suffix `.debug`, so it can be installed next to a release build.
 
 ### Publishing a release
 
-Push a tag that equals `versionName`, such as `1.2.3` or `1.2.3-rc.1`. GitHub Actions builds the unsigned APK and
+Push a tag that equals `versionName`, such as `1.2.3` or `1.2.3-rc.1`. GitHub Actions builds and signs the APK and
 publishes a release with it; a version with a hyphen is marked as a pre-release.
+
+The signing key comes from these secrets of the `release` environment: `MIRELIA_KEYSTORE_BASE64` (the keystore file in
+Base64), `MIRELIA_KEYSTORE_PASSWORD`, `MIRELIA_KEY_ALIAS` and `MIRELIA_KEY_PASSWORD`.
 
 ### Tests
 

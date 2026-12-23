@@ -1,8 +1,8 @@
 name: Release
 
-# A version tag builds the unsigned APK and publishes a GitHub release with it
+# A version tag builds the APK, signs it and publishes a GitHub release with it
 # attached. A manual run, or a pull request that changes this workflow, only
-# builds; the APK is then on the run's summary page.
+# builds; the unsigned APK is then on the run's summary page.
 on:
   push:
     # Globs, not regular expressions; the build job checks the exact form.
@@ -68,18 +68,21 @@ jobs:
           version=$(sed -n 's/.*versionName = "\(.*\)".*/\1/p' app/build.gradle.kts)
           mkdir artifacts
           cp app/build/outputs/apk/release/mirelia-unsigned.apk \
-            "artifacts/Mirelia-$version-$(git rev-parse --short HEAD).apk"
+            "artifacts/Mirelia-$version-$(git rev-parse --short HEAD)-unsigned.apk"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: Mirelia-Android
+          name: Mirelia-Android-unsigned
           path: artifacts/Mirelia-*.apk
           if-no-files-found: error
 
+  # Signing is kept out of the build job so that Gradle plugins and Rust crates
+  # never run in a job that can read the key.
   release:
     if: github.event_name == 'push'
     needs: build
-    runs-on: ubuntu-slim
+    runs-on: ubuntu-latest
+    environment: release
     permissions:
       contents: write
     steps:
@@ -87,6 +90,22 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+
+      - name: Sign the APK
+        env:
+          KEYSTORE_BASE64: ${{ secrets.MIRELIA_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.MIRELIA_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.MIRELIA_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.MIRELIA_KEY_PASSWORD }}
+        run: |
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          apksigner=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
+          unsigned=$(echo dist/*-unsigned.apk)
+          signed="${unsigned%-unsigned.apk}.apk"
+          "$apksigner" sign --ks "$RUNNER_TEMP/release.jks" --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEY_PASSWORD --out "$signed" "$unsigned"
+          "$apksigner" verify --print-certs "$signed"
+          rm "$unsigned"
 
       - name: Publish the release
         env:
@@ -96,5 +115,4 @@ jobs:
           flags=()
           if [[ "$GITHUB_REF_NAME" == *-* ]]; then flags+=(--prerelease); fi
           gh release create "$GITHUB_REF_NAME" dist/*.apk --verify-tag --title "v$GITHUB_REF_NAME" \
-            --notes "The APK is unsigned. Android installs it only after you [sign it with your own key](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/README.md#installing-a-release)." \
             --generate-notes "${flags[@]}"
