@@ -4,6 +4,8 @@ A local music player for Android that plays files bit-perfect through a USB DAC.
 written in Rust and shared with [Mirelia](https://github.com/yuias/Mirelia); the app around it is Kotlin and Jetpack
 Compose.
 
+![Three screens of Mirelia side by side: the album grid, an album with its track list, and the player](docs/images/screenshots.png)
+
 ## Features
 
 - Plays the music on the device, found through Android's media library. FLAC, ALAC, AAC, MP3 and WAV are decoded by the
