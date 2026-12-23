@@ -26,6 +26,7 @@ jobs:
           submodules: true
 
       # The version the app reports comes from build.gradle.kts, not from the tag.
+      # It has no pre-release part: 1.2.3-rc.1 is a candidate for versionName 1.2.3.
       - name: Check that the tag is a semantic version and matches versionName
         if: github.ref_type == 'tag'
         run: |
@@ -36,7 +37,7 @@ jobs:
             exit 1
           fi
           version=$(sed -n 's/.*versionName = "\(.*\)".*/\1/p' app/build.gradle.kts)
-          if [ "$version" != "$GITHUB_REF_NAME" ]; then
+          if [ "$version" != "${GITHUB_REF_NAME%%-*}" ]; then
             echo "::error::Tag $GITHUB_REF_NAME does not match versionName \"$version\" in app/build.gradle.kts."
             exit 1
           fi
@@ -65,7 +66,11 @@ jobs:
       # The same command gives the hash shown in the app's settings.
       - name: Name the APK after the version and commit
         run: |
-          version=$(sed -n 's/.*versionName = "\(.*\)".*/\1/p' app/build.gradle.kts)
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            version=$GITHUB_REF_NAME
+          else
+            version=$(sed -n 's/.*versionName = "\(.*\)".*/\1/p' app/build.gradle.kts)
+          fi
           mkdir artifacts
           cp app/build/outputs/apk/release/mirelia-unsigned.apk \
             "artifacts/Mirelia-$version-$(git rev-parse --short HEAD)-unsigned.apk"

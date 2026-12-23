@@ -84,8 +84,8 @@ application id suffix `.debug`, so it can be installed next to a release build.
 
 ### Publishing a release
 
-Push a tag that equals `versionName`, such as `1.2.3` or `1.2.3-rc.1`. GitHub Actions builds and signs the APK and
-publishes a release with it; a version with a hyphen is marked as a pre-release.
+Push a tag that equals `versionName`, such as `1.2.3`, or adds a pre-release part to it, such as `1.2.3-rc.1`. GitHub
+Actions builds and signs the APK and publishes a release with it; a tag with a hyphen is marked as a pre-release.
 
 The signing key comes from these secrets of the `release` environment: `MIRELIA_KEYSTORE_BASE64` (the keystore file in
 Base64), `MIRELIA_KEYSTORE_PASSWORD`, `MIRELIA_KEY_ALIAS` and `MIRELIA_KEY_PASSWORD`.
