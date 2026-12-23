@@ -23,6 +23,17 @@ Compose.
 - An Android 16 (API 36) or later device, arm64. The x86_64 build is for the emulator.
 - A USB DAC for bit-perfect output. Without one, the app plays through the normal Android output.
 
+## Installing a release
+
+The APK on the [Releases](https://github.com/yuias/Mirelia.Android/releases) page is unsigned, and Android refuses to
+install it as it is. Sign it with your own key first; [Release build](#release-build) shows how to create one.
+`apksigner` is in the `build-tools` directory of the Android SDK.
+
+```sh
+apksigner sign --ks release.jks --out mirelia.apk Mirelia-<version>-<commit>.apk
+adb install -r mirelia.apk
+```
+
 ## Building
 
 ### Prerequisites
@@ -76,6 +87,11 @@ keep the keystore and its passwords backed up off the build machine.
 
 Without a keystore the APK is `mirelia-unsigned.apk`, which Android refuses to install. The debug build has the
 application id suffix `.debug`, so it can be installed next to a release build.
+
+### Publishing a release
+
+Push a tag that equals `versionName`, such as `1.2.3` or `1.2.3-rc.1`. GitHub Actions builds the unsigned APK and
+publishes a release with it; a version with a hyphen is marked as a pre-release.
 
 ### Tests
 

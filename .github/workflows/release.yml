@@ -1,0 +1,100 @@
+name: Release
+
+# A version tag builds the unsigned APK and publishes a GitHub release with it
+# attached. A manual run, or a pull request that changes this workflow, only
+# builds; the APK is then on the run's summary page.
+on:
+  push:
+    # Globs, not regular expressions; the build job checks the exact form.
+    tags:
+      - '[0-9]+.[0-9]+.[0-9]+'
+      - '[0-9]+.[0-9]+.[0-9]+-*'
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+
+      # The version the app reports comes from build.gradle.kts, not from the tag.
+      - name: Check that the tag is a semantic version and matches versionName
+        if: github.ref_type == 'tag'
+        run: |
+          number='(0|[1-9][0-9]*)'
+          identifier='(0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*)'
+          if ! [[ "$GITHUB_REF_NAME" =~ ^$number\.$number\.$number(-$identifier(\.$identifier)*)?$ ]]; then
+            echo "::error::Tag $GITHUB_REF_NAME is not a semantic version such as 1.2.3 or 1.2.3-rc.1."
+            exit 1
+          fi
+          version=$(sed -n 's/.*versionName = "\(.*\)".*/\1/p' app/build.gradle.kts)
+          if [ "$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match versionName \"$version\" in app/build.gradle.kts."
+            exit 1
+          fi
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+
+      # The runner image has only the latest patch release of each NDK.
+      - name: Install the Android platform and NDK
+        run: |
+          ndk=$(sed -n 's/.*ndkVersion = "\(.*\)".*/\1/p' app/build.gradle.kts)
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install 'platforms;android-37.0' "ndk;$ndk"
+
+      - name: Set up Rust
+        run: |
+          rustup update stable
+          rustup default stable
+          rustup target add aarch64-linux-android x86_64-linux-android
+          cargo install cargo-ndk --version 4.1.2 --locked
+
+      - name: Build
+        run: ./gradlew assembleRelease
+
+      # The same command gives the hash shown in the app's settings.
+      - name: Name the APK after the version and commit
+        run: |
+          version=$(sed -n 's/.*versionName = "\(.*\)".*/\1/p' app/build.gradle.kts)
+          mkdir artifacts
+          cp app/build/outputs/apk/release/mirelia-unsigned.apk \
+            "artifacts/Mirelia-$version-$(git rev-parse --short HEAD).apk"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Mirelia-Android
+          path: artifacts/Mirelia-*.apk
+          if-no-files-found: error
+
+  release:
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-slim
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          flags=()
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then flags+=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" dist/*.apk --verify-tag --title "v$GITHUB_REF_NAME" \
+            --notes "The APK is unsigned. Android installs it only after you [sign it with your own key](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/README.md#installing-a-release)." \
+            --generate-notes "${flags[@]}"
