@@ -1,4 +1,7 @@
 import java.util.Properties
+import org.gradle.api.artifacts.component.ModuleComponentIdentifier
+import org.gradle.api.artifacts.result.ResolvedComponentResult
+import org.gradle.api.artifacts.result.ResolvedDependencyResult
 
 plugins {
     alias(libs.plugins.android.application)
@@ -138,7 +141,60 @@ androidComponents {
         val licenseTask = tasks.register<LicenseAssetsTask>(
             "licenseAssets${variant.name.replaceFirstChar { it.uppercase() }}",
         ) {
-            licenseFiles.from(fileTree(nativeWorkspace.dir("third_party")) { include("*/LICENSE") })
+            workspaceDir.set(nativeWorkspace)
+            cargoManifests.from(
+                fileTree(nativeWorkspace) {
+                    include("Cargo.lock", "Cargo.toml", "crates/*/Cargo.toml")
+                },
+            )
+            crateName.set("mirelia-android")
+            targets.set(listOf("aarch64-linux-android", "x86_64-linux-android"))
+            ownSourcePrefix.set("git+https://github.com/yuias/Mirelia?")
+            cargoBinDir.set(cargoBin)
+            jvmModules.set(
+                variant.runtimeConfiguration.incoming.resolutionResult.rootComponent.map { root ->
+                    val seen = mutableSetOf<ResolvedComponentResult>()
+                    val queue = ArrayDeque(listOf(root))
+                    while (queue.isNotEmpty()) {
+                        val component = queue.removeFirst()
+                        if (!seen.add(component)) continue
+                        component.dependencies.filterIsInstance<ResolvedDependencyResult>().mapTo(queue) { it.selected }
+                    }
+                    seen.mapNotNull { it.id as? ModuleComponentIdentifier }.map { "${it.group}:${it.module}" }.toSortedSet()
+                },
+            )
+            // From the license element of each module's POM.
+            apacheGroups.set(
+                listOf(
+                    "androidx",
+                    "com.google.accompanist",
+                    "com.google.code.findbugs",
+                    "com.google.errorprone",
+                    "com.google.guava",
+                    "com.google.j2objc",
+                    "com.squareup.okio",
+                    "io.coil-kt.coil3",
+                    "org.jetbrains",
+                    "org.jspecify",
+                ),
+            )
+            apacheText.set(layout.projectDirectory.file("licenses/apache-2.0.txt"))
+            otherModules.set(
+                mapOf(
+                    "androidx.datastore:datastore-preferences-external-protobuf" to "licenses/datastore-protobuf.txt",
+                    "org.checkerframework:checker-qual" to "licenses/checker-qual.txt",
+                ),
+            )
+            extraNotices.set(
+                mapOf(
+                    "r8brain-free-src" to "r8brain-free-src/LICENSE",
+                    "Ooura FFT" to "licenses/ooura-fft.txt",
+                ),
+            )
+            noticeFiles.from(
+                fileTree("licenses"),
+                nativeWorkspace.file("third_party/r8brain-free-src/LICENSE"),
+            )
             outputDir.set(layout.buildDirectory.dir("generated/licenseAssets/${variant.name}"))
         }
         variant.sources.assets?.addGeneratedSourceDirectory(licenseTask, LicenseAssetsTask::outputDir)

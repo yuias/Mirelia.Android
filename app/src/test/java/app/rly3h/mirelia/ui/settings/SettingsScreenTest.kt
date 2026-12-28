@@ -362,14 +362,43 @@ class SettingsScreenTest {
     }
 
     @Test
-    fun licensesShowEveryNoticeText() {
+    fun licensesShowEveryNotice() {
         compose.setContent { MireliaTheme { LicensesRoute(onBack = {}) } }
 
-        NOTICES.forEach { (name, _) -> scrollTo(name) }
-        // From native/third_party/r8brain-free-src/LICENSE, copied by the build.
-        scrollTo("Copyright (c) 2013-2026 Aleksey Vaneev", substring = true)
+        val notices = readNotices(compose.activity.assets)
+        notices.forEach { scrollTo(it.names.joinToString()) }
+        // One name from each source the build collects from.
+        val names = notices.flatMap { it.names }
+        assertTrue(names.containsAll(listOf("r8brain-free-src", "Ooura FFT", "androidx.compose.ui")))
+        assertTrue(names.any { it.startsWith("symphonia-core ") })
         // The file breaks the line after "to deal"; the page joins the lines of a paragraph.
         scrollTo("to deal in the Software", substring = true)
+    }
+
+    @Test
+    fun reflowJoinsLinesAndDropsRules() {
+        val text = """
+            1. Definitions
+            --------------
+
+            1.1. "Contributor"
+                means each
+
+            *************
+            *           *
+            *  6. Box   *
+            *  -------  *
+            *************
+
+            conditions:
+                * First
+            item
+                * Second
+        """.trimIndent()
+        assertEquals(
+            listOf("1. Definitions", "1.1. \"Contributor\" means each", "6. Box", "conditions:\n* First item\n* Second"),
+            reflow(text),
+        )
     }
 
     private companion object {

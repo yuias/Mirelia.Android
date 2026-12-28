@@ -1,8 +1,17 @@
 # Third-party notices
 
-The C and C++ code listed here is included as Git submodules under
-`native/third_party/` and compiled into `libmirelia_android.so`. Licenses of
-Rust crates are not listed yet.
+The app shows the license texts of all bundled third-party code under
+**Settings > Open-source licenses**. The build collects them from the Rust crates
+in `native/Cargo.lock`, the libraries on the runtime classpath and the texts in
+`app/licenses/`, and fails on a dependency whose license it does not know.
+
+Crates offered under Apache-2.0 among other licenses are used under Apache-2.0.
+The [Symphonia](https://github.com/pdeljanov/Symphonia) crates are under MPL-2.0
+and used unmodified; their source is at that address and on
+[crates.io](https://crates.io/crates/symphonia).
+
+The C and C++ code listed below is included as Git submodules under
+`native/third_party/` and compiled into `libmirelia_android.so`.
 
 ## r8brain-free-src 7.7
 
